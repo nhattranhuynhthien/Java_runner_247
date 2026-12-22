@@ -9,16 +9,22 @@ import java.awt.Container;
 import java.awt.Graphics2D;
 import java.awt.Window;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
 public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static Instrumentation instrumentation;
-    private static int serverPort = 28888;
+    private static int serverPort = Integer.getInteger("nro.bridge.port", 28888).intValue();
     private static volatile boolean running = true;
     private static volatile Thread serverThread = null;
     private static volatile Thread watchdogThread = null;
+    private static volatile Thread inputReaperThread = null;
     private static volatile ServerSocket activeServerSocket = null;
     private static volatile ExecutorService httpExecutor = null;
     private static final AtomicInteger workerCounter = new AtomicInteger(0);
@@ -26,6 +32,13 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static final Object farmLock = new Object();
     private static final Object loginLock = new Object();
     private static final Object screenshotLock = new Object();
+    private static final Object inputStateLock = new Object();
+    private static final ConcurrentHashMap<Integer, Long> heldKeys = new ConcurrentHashMap<Integer, Long>();
+    private static volatile boolean pointerHeld = false;
+    private static volatile int lastPointerX = 120;
+    private static volatile int lastPointerY = 180;
+    private static volatile long lastPointerTouchMs = 0L;
+    private static final long INPUT_HOLD_TIMEOUT_MS = 3500L;
     private static volatile Thread directLoginThread = null;
     private static final int MAX_HTTP_BODY_BYTES = 65536;
     private static final int MAX_HTTP_HEADER_LINES = 64;
@@ -38,6 +51,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static final int TASK_AUTO_FARM = 5;
     private static final int TASK_SHUTDOWN = 6;
     private static final int TASK_JVM_RESTART = 7;
+    private static final int TASK_INPUT_REAPER = 8;
 
     private final int taskType;
     private final Socket clientSocket;
@@ -76,10 +90,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         if (httpExecutor == null || httpExecutor.isShutdown()) {
             ThreadPoolExecutor exec = new ThreadPoolExecutor(
                 4,
-                8,
+                16,
                 60L,
                 TimeUnit.SECONDS,
-                new ArrayBlockingQueue<Runnable>(32),
+                new ArrayBlockingQueue<Runnable>(64),
                 new GameBridgeAgent()
             );
             exec.allowCoreThreadTimeOut(true);
@@ -101,6 +115,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
     private static void shutdownBridge() {
         running = false;
+        releaseAllInputs();
+        synchronized (inputStateLock) {
+            inputStateLock.notifyAll();
+        }
         ServerSocket ss = activeServerSocket;
         if (ss != null && !ss.isClosed()) {
             try { ss.close(); } catch (Throwable ignored) {}
@@ -126,6 +144,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             shutdownBridge();
         } else if (taskType == TASK_JVM_RESTART) {
             runCleanJvmRestart();
+        } else if (taskType == TASK_INPUT_REAPER) {
+            runInputReaperLoop();
         }
     }
 
@@ -139,6 +159,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile long buyingTdltSinceMs = 0L;
     private static volatile long lastTdltBuyAttemptMs = 0L;
     private static volatile long lastTdltLogMs = 0L;
+    private static volatile String lastXmapError = "";
+    private static volatile String lastLoginError = "";
 
     private static File getStateFile() {
         File dataDir = new File("/data");
@@ -479,6 +501,321 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return 0;
     }
 
+    private static synchronized void startInputReaperThread() {
+        if (inputReaperThread != null && inputReaperThread.isAlive()) return;
+        inputReaperThread = new Thread(
+            new GameBridgeAgent(TASK_INPUT_REAPER, null, null, null, 0, false, null, -1, null),
+            "NRO-Input-Reaper"
+        );
+        inputReaperThread.setDaemon(true);
+        inputReaperThread.start();
+    }
+
+    private static void runInputReaperLoop() {
+        while (running) {
+            try {
+                synchronized (inputStateLock) {
+                    while (running && heldKeys.isEmpty() && !pointerHeld) {
+                        inputStateLock.wait();
+                    }
+                    if (!running) break;
+                    inputStateLock.wait(500L);
+                }
+                if (!running) break;
+
+                long now = System.currentTimeMillis();
+                List<Integer> expiredKeys = null;
+                boolean releasePtr = false;
+                int ptrX = 120;
+                int ptrY = 180;
+
+                synchronized (inputStateLock) {
+                    for (Map.Entry<Integer, Long> entry : heldKeys.entrySet()) {
+                        Long ts = entry.getValue();
+                        if (ts == null || now - ts.longValue() > INPUT_HOLD_TIMEOUT_MS) {
+                            if (expiredKeys == null) expiredKeys = new ArrayList<Integer>();
+                            expiredKeys.add(entry.getKey());
+                        }
+                    }
+                    if (expiredKeys != null) {
+                        for (int i = 0; i < expiredKeys.size(); i++) {
+                            heldKeys.remove(expiredKeys.get(i));
+                        }
+                    }
+                    if (pointerHeld && (now - lastPointerTouchMs > INPUT_HOLD_TIMEOUT_MS)) {
+                        pointerHeld = false;
+                        releasePtr = true;
+                        ptrX = lastPointerX;
+                        ptrY = lastPointerY;
+                    }
+                }
+
+                if (expiredKeys != null && isMidletLoaded()) {
+                    for (int i = 0; i < expiredKeys.size(); i++) {
+                        dispatchKeyEvent(expiredKeys.get(i).intValue(), false);
+                    }
+                }
+                if (releasePtr && isMidletLoaded()) {
+                    dispatchPointerEvent(ptrX, ptrY, "pointerReleased");
+                }
+            } catch (InterruptedException ie) {
+                if (!running) break;
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean dispatchKeyEvent(int keyCode, boolean pressed) {
+        try {
+            boolean delivered = false;
+            String methodName = pressed ? "keyPressed" : "keyReleased";
+            Object da = getDisplayAccess();
+            if (da != null) {
+                Method m = da.getClass().getMethod(methodName, int.class);
+                m.setAccessible(true);
+                m.invoke(da, Integer.valueOf(keyCode));
+                delivered = true;
+            }
+
+            if (!delivered) {
+                Class<?> clsCr = getGameClass("nro.cr");
+                if (clsCr != null) {
+                    Field fCanvas = getTypedFieldByTypeName(clsCr, "a", "nro.cr");
+                    Object canvas = (fCanvas != null) ? fCanvas.get(null) : null;
+                    if (canvas != null) {
+                        Method m = getTypedMethod(clsCr, methodName, false, void.class, int.class);
+                        if (m != null) {
+                            m.invoke(canvas, Integer.valueOf(keyCode));
+                            delivered = true;
+                        }
+                    }
+                }
+            }
+
+            repaintDisplay();
+            return delivered;
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] dispatchKeyEvent error (" + keyCode + ", " + pressed + "): " + t);
+            return false;
+        }
+    }
+
+    private static boolean dispatchPointerEvent(int x, int y, String methodName) {
+        try {
+            boolean delivered = false;
+            Object da = getDisplayAccess();
+            if (da != null) {
+                Method m = da.getClass().getMethod(methodName, int.class, int.class);
+                m.setAccessible(true);
+                m.invoke(da, Integer.valueOf(x), Integer.valueOf(y));
+                delivered = true;
+            }
+
+            if (!delivered) {
+                Class<?> clsCr = getGameClass("nro.cr");
+                if (clsCr != null) {
+                    Field fCanvas = getTypedFieldByTypeName(clsCr, "a", "nro.cr");
+                    Object canvas = (fCanvas != null) ? fCanvas.get(null) : null;
+                    if (canvas != null) {
+                        Method m = getTypedMethod(clsCr, methodName, false, void.class, int.class, int.class);
+                        if (m != null) {
+                            m.invoke(canvas, Integer.valueOf(x), Integer.valueOf(y));
+                            delivered = true;
+                        }
+                    }
+                }
+            }
+
+            repaintDisplay();
+            return delivered;
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] dispatchPointerEvent error (" + methodName + " " + x + "," + y + "): " + t);
+            return false;
+        }
+    }
+
+    public static boolean sendKeyDown(String rawKey) {
+        try {
+            int keyCode = mapKeyToJ2meCode(rawKey);
+            if (keyCode == 0) return false;
+
+            if (!isMidletLoaded()) {
+                if (keyCode == -5 || keyCode == -7 || keyCode == 32 || keyCode == 53) {
+                    autoLaunchMidletIfNeeded();
+                }
+                return true;
+            }
+
+            Integer codeObj = Integer.valueOf(keyCode);
+            long now = System.currentTimeMillis();
+            boolean alreadyHeld;
+            synchronized (inputStateLock) {
+                alreadyHeld = heldKeys.containsKey(codeObj);
+                heldKeys.put(codeObj, Long.valueOf(now));
+                inputStateLock.notifyAll();
+            }
+
+            if (alreadyHeld) {
+                return true;
+            }
+            boolean ok = dispatchKeyEvent(keyCode, true);
+            if (!ok) {
+                synchronized (inputStateLock) {
+                    heldKeys.remove(codeObj);
+                    inputStateLock.notifyAll();
+                }
+            }
+            return ok;
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] sendKeyDown error for [" + rawKey + "]: " + t);
+            return false;
+        }
+    }
+
+    public static boolean sendKeyUp(String rawKey) {
+        try {
+            int keyCode = mapKeyToJ2meCode(rawKey);
+            if (keyCode == 0) return false;
+
+            synchronized (inputStateLock) {
+                heldKeys.remove(Integer.valueOf(keyCode));
+                inputStateLock.notifyAll();
+            }
+
+            if (!isMidletLoaded()) {
+                return true;
+            }
+            return dispatchKeyEvent(keyCode, false);
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] sendKeyUp error for [" + rawKey + "]: " + t);
+            return false;
+        }
+    }
+
+    public static boolean sendPointerDown(int x, int y) {
+        try {
+            int cx = Math.max(0, Math.min(239, x));
+            int cy = Math.max(0, Math.min(359, y));
+
+            if (!isMidletLoaded()) {
+                autoLaunchMidletIfNeeded();
+                return true;
+            }
+
+            boolean prevHeld = false;
+            int prevX = 120;
+            int prevY = 180;
+            synchronized (inputStateLock) {
+                if (pointerHeld) {
+                    prevHeld = true;
+                    prevX = lastPointerX;
+                    prevY = lastPointerY;
+                }
+                pointerHeld = true;
+                lastPointerX = cx;
+                lastPointerY = cy;
+                lastPointerTouchMs = System.currentTimeMillis();
+                inputStateLock.notifyAll();
+            }
+
+            if (prevHeld) {
+                dispatchPointerEvent(prevX, prevY, "pointerReleased");
+            }
+            boolean ok = dispatchPointerEvent(cx, cy, "pointerPressed");
+            if (!ok) {
+                synchronized (inputStateLock) {
+                    pointerHeld = false;
+                    inputStateLock.notifyAll();
+                }
+            }
+            return ok;
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] sendPointerDown error (" + x + "," + y + "): " + t);
+            return false;
+        }
+    }
+
+    public static boolean sendPointerDrag(int x, int y) {
+        try {
+            int cx = Math.max(0, Math.min(239, x));
+            int cy = Math.max(0, Math.min(359, y));
+
+            if (!isMidletLoaded()) {
+                return true;
+            }
+
+            boolean needPress = false;
+            synchronized (inputStateLock) {
+                if (!pointerHeld) {
+                    pointerHeld = true;
+                    needPress = true;
+                }
+                lastPointerX = cx;
+                lastPointerY = cy;
+                lastPointerTouchMs = System.currentTimeMillis();
+                inputStateLock.notifyAll();
+            }
+
+            if (needPress) {
+                dispatchPointerEvent(cx, cy, "pointerPressed");
+            }
+            return dispatchPointerEvent(cx, cy, "pointerDragged");
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] sendPointerDrag error (" + x + "," + y + "): " + t);
+            return false;
+        }
+    }
+
+    public static boolean sendPointerUp(int x, int y) {
+        try {
+            int cx = Math.max(0, Math.min(239, x));
+            int cy = Math.max(0, Math.min(359, y));
+
+            synchronized (inputStateLock) {
+                pointerHeld = false;
+                lastPointerX = cx;
+                lastPointerY = cy;
+                inputStateLock.notifyAll();
+            }
+
+            if (!isMidletLoaded()) {
+                return true;
+            }
+            return dispatchPointerEvent(cx, cy, "pointerReleased");
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] sendPointerUp error (" + x + "," + y + "): " + t);
+            return false;
+        }
+    }
+
+    public static void releaseAllInputs() {
+        List<Integer> keysToRelease = null;
+        boolean releasePtr = false;
+        int ptrX = 120;
+        int ptrY = 180;
+        synchronized (inputStateLock) {
+            if (!heldKeys.isEmpty()) {
+                keysToRelease = new ArrayList<Integer>(heldKeys.keySet());
+                heldKeys.clear();
+            }
+            if (pointerHeld) {
+                pointerHeld = false;
+                releasePtr = true;
+                ptrX = lastPointerX;
+                ptrY = lastPointerY;
+            }
+            inputStateLock.notifyAll();
+        }
+        if (!isMidletLoaded()) return;
+        if (keysToRelease != null) {
+            for (int i = 0; i < keysToRelease.size(); i++) {
+                dispatchKeyEvent(keysToRelease.get(i).intValue(), false);
+            }
+        }
+        if (releasePtr) {
+            dispatchPointerEvent(ptrX, ptrY, "pointerReleased");
+        }
+    }
+
     // Dispatch a J2ME key press & release directly into MicroEmulator / DragonBoy Canvas
     public static boolean sendKey(String rawKey) {
         try {
@@ -492,36 +829,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 return true;
             }
 
-            boolean delivered = false;
-            Object da = getDisplayAccess();
-            if (da != null) {
-                Method mPress = da.getClass().getMethod("keyPressed", int.class);
-                Method mRelease = da.getClass().getMethod("keyReleased", int.class);
-                mPress.setAccessible(true);
-                mRelease.setAccessible(true);
-                mPress.invoke(da, Integer.valueOf(keyCode));
-                Thread.sleep(35);
-                mRelease.invoke(da, Integer.valueOf(keyCode));
+            synchronized (inputStateLock) {
+                heldKeys.remove(Integer.valueOf(keyCode));
+                inputStateLock.notifyAll();
+            }
+            boolean delivered = dispatchKeyEvent(keyCode, true);
+            Thread.sleep(35);
+            if (dispatchKeyEvent(keyCode, false)) {
                 delivered = true;
             }
-
-            if (!delivered) {
-                Class<?> clsCr = getGameClass("nro.cr");
-                if (clsCr != null) {
-                    Field fCanvas = getTypedFieldByTypeName(clsCr, "a", "nro.cr");
-                    Object canvas = (fCanvas != null) ? fCanvas.get(null) : null;
-                    if (canvas != null) {
-                        Method mPress = getTypedMethod(clsCr, "keyPressed", false, void.class, int.class);
-                        Method mRelease = getTypedMethod(clsCr, "keyReleased", false, void.class, int.class);
-                        if (mPress != null) mPress.invoke(canvas, Integer.valueOf(keyCode));
-                        Thread.sleep(35);
-                        if (mRelease != null) mRelease.invoke(canvas, Integer.valueOf(keyCode));
-                        delivered = true;
-                    }
-                }
-            }
-
-            repaintDisplay();
             return delivered;
         } catch (Throwable t) {
             System.out.println("[BRIDGE] sendKey error for [" + rawKey + "]: " + t);
@@ -540,36 +856,17 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 return true;
             }
 
-            boolean delivered = false;
-            Object da = getDisplayAccess();
-            if (da != null) {
-                Method mPress = da.getClass().getMethod("pointerPressed", int.class, int.class);
-                Method mRelease = da.getClass().getMethod("pointerReleased", int.class, int.class);
-                mPress.setAccessible(true);
-                mRelease.setAccessible(true);
-                mPress.invoke(da, Integer.valueOf(cx), Integer.valueOf(cy));
-                Thread.sleep(40);
-                mRelease.invoke(da, Integer.valueOf(cx), Integer.valueOf(cy));
+            synchronized (inputStateLock) {
+                pointerHeld = false;
+                lastPointerX = cx;
+                lastPointerY = cy;
+                inputStateLock.notifyAll();
+            }
+            boolean delivered = dispatchPointerEvent(cx, cy, "pointerPressed");
+            Thread.sleep(40);
+            if (dispatchPointerEvent(cx, cy, "pointerReleased")) {
                 delivered = true;
             }
-
-            if (!delivered) {
-                Class<?> clsCr = getGameClass("nro.cr");
-                if (clsCr != null) {
-                    Field fCanvas = getTypedFieldByTypeName(clsCr, "a", "nro.cr");
-                    Object canvas = (fCanvas != null) ? fCanvas.get(null) : null;
-                    if (canvas != null) {
-                        Method mPress = getTypedMethod(clsCr, "pointerPressed", false, void.class, int.class, int.class);
-                        Method mRelease = getTypedMethod(clsCr, "pointerReleased", false, void.class, int.class, int.class);
-                        if (mPress != null) mPress.invoke(canvas, Integer.valueOf(cx), Integer.valueOf(cy));
-                        Thread.sleep(40);
-                        if (mRelease != null) mRelease.invoke(canvas, Integer.valueOf(cx), Integer.valueOf(cy));
-                        delivered = true;
-                    }
-                }
-            }
-
-            repaintDisplay();
             return delivered;
         } catch (Throwable t) {
             System.out.println("[BRIDGE] sendPointerClick error (" + x + "," + y + "): " + t);
@@ -801,6 +1098,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             loadAutoFarmState();
             startHttpServer();
             startWatchdogThread();
+            startInputReaperThread();
         } catch (Throwable t) {
             System.out.println("[BRIDGE] premain critical error: " + t);
             t.printStackTrace();
@@ -815,6 +1113,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             loadAutoFarmState();
             startHttpServer();
             startWatchdogThread();
+            startInputReaperThread();
         } catch (Throwable t) {
             System.out.println("[BRIDGE] agentmain critical error: " + t);
             t.printStackTrace();
@@ -1457,49 +1756,102 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
     // Call Xmap travel to mapId
     public static boolean travelToMap(int mapId) {
+        lastXmapError = "";
         try {
+            if (!isMidletLoaded()) {
+                lastXmapError = "Game chưa khởi chạy.";
+                return false;
+            }
+            Object myChar = getMyChar();
+            int curMap = -1;
+            Class<?> clsAv = getGameClass("nro.av");
+            if (clsAv != null) {
+                Field fH = getTypedField(clsAv, "h", int.class);
+                if (fH != null) curMap = fH.getInt(null);
+            }
+            if (myChar == null || curMap < 0) {
+                lastXmapError = "Chưa vào trong game để dùng Xmap.";
+                System.out.println("[BRIDGE] travelToMap(" + mapId + ") aborted: not in game (myChar=" + (myChar != null) + ", curMap=" + curMap + ")");
+                return false;
+            }
+
             ensureModControllerInitialized();
-            pauseAutoForTravel(mapId);
-            // Speed up Xmap step interval (nro.F.J = 350ms instead of 1000ms)
             Class<?> clsF = getGameClass("nro.F");
             if (clsF != null) {
+                Method mDead = getTypedMethod(clsF, "d", true, boolean.class);
+                if (mDead != null && Boolean.TRUE.equals(mDead.invoke(null))) {
+                    lastXmapError = "Nhân vật đang chết, hãy hồi sinh trước khi dùng Xmap.";
+                    System.out.println("[BRIDGE] travelToMap(" + mapId + ") aborted: character is dead");
+                    return false;
+                }
+                // Speed up Xmap step interval (nro.F.J = 350ms instead of 1000ms)
                 Field fStepDelay = getTypedField(clsF, "J", long.class);
                 if (fStepDelay != null && fStepDelay.getLong(null) > 350L) {
                     fStepDelay.setLong(null, 350L);
                 }
             }
-            Class<?> cls_f = getGameClass("nro.f");
-            if (cls_f != null) {
-                // Reset any stale Xmap error/capsule/delay flags before starting new route (keep e=false before b(mapId) so b(mapId) doesn't toggle off!)
-                Field fE = getTypedField(cls_f, "e", boolean.class);
-                if (fE != null) fE.setBoolean(null, false);
-                Field fL = getTypedField(cls_f, "l", int.class);
-                if (fL != null) fL.setInt(null, mapId);
-                Field fF = getTypedField(cls_f, "f", boolean.class);
-                if (fF != null) fF.setBoolean(null, false);
-                Field fG = getTypedField(cls_f, "g", boolean.class);
-                if (fG != null) fG.setBoolean(null, false);
-                Field fH = getTypedField(cls_f, "h", boolean.class);
-                if (fH != null) fH.setBoolean(null, false);
-                Field fC = getTypedField(cls_f, "c", long.class);
-                if (fC != null) fC.setLong(null, 0L);
 
-                // Call nro.f.b(mapId) ONCE to compute route and start Xmap
-                Method bMeth = getTypedMethod(cls_f, "b", true, void.class, int.class);
-                if (bMeth != null) {
-                    bMeth.invoke(null, mapId);
-                }
-
-                // Ensure target map and running flag are active if route did not immediately error
-                if (fL != null) fL.setInt(null, mapId);
-                if (fE != null && (fF == null || !fF.getBoolean(null))) {
-                    fE.setBoolean(null, true);
-                }
-
-                System.out.println("[BRIDGE] Travel to map " + mapId + " triggered via nro.f.b(" + mapId + ")");
+            if (curMap == mapId) {
+                stopXmap();
+                System.out.println("[BRIDGE] travelToMap(" + mapId + "): already at target map " + curMap);
                 return true;
             }
+
+            pauseAutoForTravel(mapId);
+
+            Class<?> cls_f = getGameClass("nro.f");
+            if (cls_f == null) {
+                lastXmapError = "Không tìm thấy mô-đun Xmap (nro.f) trong game.";
+                return false;
+            }
+
+            // Reset any stale Xmap capsule/delay flags before starting new route (keep e=false before b(mapId))
+            Field fE = getTypedField(cls_f, "e", boolean.class);
+            Field fL = getTypedField(cls_f, "l", int.class);
+            Field fG = getTypedField(cls_f, "g", boolean.class);
+            Field fH = getTypedField(cls_f, "h", boolean.class);
+            Field fC = getTypedField(cls_f, "c", long.class);
+            Field fB = getTypedField(cls_f, "b", long.class);
+            if (fE != null) fE.setBoolean(null, false);
+            if (fL != null) fL.setInt(null, mapId);
+            if (fG != null) fG.setBoolean(null, false);
+            if (fH != null) fH.setBoolean(null, false);
+            if (fC != null) fC.setLong(null, 0L);
+            if (fB != null) fB.setLong(null, 0L);
+
+            // Call nro.f.b(mapId) to set target map and start Xmap
+            Method bMeth = getTypedMethod(cls_f, "b", true, void.class, int.class);
+            if (bMeth != null) {
+                bMeth.invoke(null, mapId);
+            } else if (fE == null || fL == null) {
+                lastXmapError = "Không tìm thấy hàm khởi chạy Xmap (nro.f.b).";
+                return false;
+            }
+
+            // Ensure target map and running flag are active
+            if (fL != null) fL.setInt(null, mapId);
+            if (fE != null) fE.setBoolean(null, true);
+
+            // Log route preview if BFS method nro.f.a(int) is available (note: home-map edges may be added on first tick)
+            String routeInfo = "pending-first-tick";
+            try {
+                Method mFindPath = getTypedMethod(cls_f, "a", true, int[].class, int.class);
+                if (mFindPath != null) {
+                    int[] path = (int[]) mFindPath.invoke(null, mapId);
+                    routeInfo = (path != null) ? (path.length + " steps") : "null (will resolve on tick)";
+                }
+            } catch (Throwable ignored) {}
+
+            // Trigger an immediate step tick if GameScr loop is active
+            boolean runningFlag = (fE != null) && fE.getBoolean(null);
+            if (!runningFlag) {
+                lastXmapError = "Không thể kích hoạt trạng thái chạy Xmap.";
+                return false;
+            }
+            System.out.println("[BRIDGE] Travel to map " + mapId + " triggered from map " + curMap + " via nro.f.b(" + mapId + ") [route=" + routeInfo + "]");
+            return true;
         } catch (Throwable t) {
+            lastXmapError = "Lỗi kích hoạt Xmap: " + t.getMessage();
             System.out.println("[BRIDGE] travelToMap error: " + t);
         }
         return false;
@@ -1512,12 +1864,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             if (cls_f != null) {
                 Field fE = getTypedField(cls_f, "e", boolean.class);
                 if (fE != null) fE.setBoolean(null, false);
-                Field fF = getTypedField(cls_f, "f", boolean.class);
-                if (fF != null) fF.setBoolean(null, false);
                 Field fG = getTypedField(cls_f, "g", boolean.class);
                 if (fG != null) fG.setBoolean(null, false);
                 Field fH = getTypedField(cls_f, "h", boolean.class);
                 if (fH != null) fH.setBoolean(null, false);
+                Field fC = getTypedField(cls_f, "c", long.class);
+                if (fC != null) fC.setLong(null, 0L);
                 Object myChar = getMyChar();
                 Class<?> clsCd = getGameClass("nro.cd");
                 if (clsCd != null && myChar != null) {
@@ -1533,22 +1885,125 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return false;
     }
 
+    // Apply selected server index (1-based) to nro.ak AND sync active host/port/language/label (mirrors nro.ak.co())
+    private static boolean applySelectedServer(int serverNum, boolean persistRms, boolean connectNow) {
+        try {
+            Class<?> clsAk = getGameClass("nro.ak");
+            Class<?> clsHero = getGameClass("nro.hero68");
+            Class<?> clsAl = getGameClass("nro.aL");
+            Class<?> clsCJ = getGameClass("nro.cJ");
+            Class<?> clsAg = getGameClass("nro.ag");
+            Class<?> clsCr = getGameClass("nro.cr");
+            if (clsAk == null || clsHero == null) {
+                lastLoginError = "Không tìm thấy lớp cấu hình máy chủ (nro.ak/nro.hero68).";
+                return false;
+            }
+
+            int svIdx = serverNum - 1;
+            Field fHosts = getTypedField(clsAk, "n", String[].class);
+            Field fPorts = getTypedField(clsAk, "d", short[].class);
+            Field fNames = getTypedField(clsAk, "m", String[].class);
+            Field fLangs = getTypedField(clsAk, "f", byte[].class);
+            String[] hosts = (fHosts != null) ? (String[]) fHosts.get(null) : null;
+            short[] ports = (fPorts != null) ? (short[]) fPorts.get(null) : null;
+            String[] names = (fNames != null) ? (String[]) fNames.get(null) : null;
+            byte[] langs = (fLangs != null) ? (byte[]) fLangs.get(null) : null;
+
+            if (hosts == null || ports == null || hosts.length == 0 || ports.length == 0) {
+                lastLoginError = "Danh sách máy chủ trong game chưa được khởi tạo.";
+                System.out.println("[BRIDGE] applySelectedServer(" + serverNum + ") failed: server arrays not ready");
+                return false;
+            }
+            if (svIdx < 0 || svIdx >= hosts.length || svIdx >= ports.length) {
+                lastLoginError = "Máy chủ #" + serverNum + " nằm ngoài danh sách game (1-" + Math.min(hosts.length, ports.length) + ").";
+                System.out.println("[BRIDGE] applySelectedServer(" + serverNum + ") out of bounds (hosts=" + hosts.length + ", ports=" + ports.length + ")");
+                return false;
+            }
+
+            String targetHost = hosts[svIdx];
+            int targetPort = ports[svIdx] & 0xFFFF;
+            String targetName = (names != null && svIdx < names.length && names[svIdx] != null) ? names[svIdx] : ("Server " + serverNum);
+            byte targetLang = (langs != null && svIdx < langs.length) ? langs[svIdx] : (byte) 0;
+
+            if (targetHost == null || targetHost.trim().isEmpty() || targetPort <= 0) {
+                lastLoginError = "Cấu hình máy chủ #" + serverNum + " không hợp lệ (" + targetHost + ":" + targetPort + ").";
+                return false;
+            }
+
+            // 1. Set selected server index in nro.ak.dn and persist to RMS svselect
+            Field fDn = getTypedField(clsAk, "dn", int.class);
+            if (fDn != null) fDn.setInt(null, svIdx);
+            if (persistRms && clsAg != null) {
+                String svKey = "svselect";
+                Field fAa = getTypedField(clsAk, "aa", String.class);
+                if (fAa != null) {
+                    Object keyObj = fAa.get(null);
+                    if (keyObj instanceof String && !((String) keyObj).isEmpty()) {
+                        svKey = (String) keyObj;
+                    }
+                }
+                Method saveInt = getTypedMethod(clsAg, "a", true, void.class, String.class, int.class);
+                if (saveInt != null) saveInt.invoke(null, svKey, svIdx);
+            }
+
+            // 2. Sync active server host/port/language/label (exact fields updated by nro.ak.co())
+            Field fQ = getTypedField(clsHero, "Q", String.class);
+            Field fBc = getTypedField(clsHero, "bC", int.class);
+            if (fQ != null) fQ.set(null, targetHost);
+            if (fBc != null) fBc.setInt(null, targetPort);
+
+            if (clsAl != null) {
+                Field fZ = getTypedField(clsAl, "Z", byte.class);
+                byte curLang = (fZ != null) ? fZ.getByte(null) : (byte) -1;
+                if (curLang != targetLang) {
+                    Method mSetLang = getTypedMethod(clsAl, "a", true, void.class, byte.class);
+                    if (mSetLang != null) mSetLang.invoke(null, targetLang);
+                }
+            }
+            if (clsCJ != null) {
+                Field fAg = getTypedField(clsCJ, "ag", String.class);
+                if (fAg != null) fAg.set(null, targetName);
+            }
+
+            // 3. Open TCP connection to the newly selected host:port if requested
+            if (connectNow && clsCr != null) {
+                Method mCr = getTypedMethod(clsCr, "cR", true, void.class);
+                if (mCr != null) mCr.invoke(null);
+            }
+
+            System.out.println("[BRIDGE] Selected server #" + serverNum + " (idx=" + svIdx + "): " + targetName + " -> " + targetHost + ":" + targetPort + " (lang=" + targetLang + ")");
+            return true;
+        } catch (Throwable t) {
+            lastLoginError = "Lỗi chuyển máy chủ: " + t.getMessage();
+            System.out.println("[BRIDGE] applySelectedServer(" + serverNum + ") error: " + t);
+            return false;
+        }
+    }
+
     // Direct JVM Login & Server Switch (No emulator restart required)
     public static boolean directLogin(final String username, final String password, final int serverNum) {
+        lastLoginError = "";
         try {
             final Class<?> clsAg = getGameClass("nro.ag");
             final Class<?> clsAk = getGameClass("nro.ak");
-            final Class<?> clsCr = getGameClass("nro.cr");
-            final Class<?> clsCJ = getGameClass("nro.cJ");
             final Class<?> clsE = getGameClass("nro.e");
             if (clsAg == null || clsAk == null || clsE == null) {
+                lastLoginError = "Game chưa sẵn sàng để đăng nhập trực tiếp.";
                 return false;
             }
 
             final String cleanUser = (username != null) ? username.trim().toLowerCase(Locale.ROOT) : "";
             final String cleanPass = (password != null) ? password.trim() : "";
 
-            // 1. Persist credentials & server index inside active JVM RecordStore via nro.ag
+            // 1. Validate & apply target server host/port/language/label BEFORE spawning worker
+            // so caller can fall back cleanly to emulator restart if server arrays aren't ready yet.
+            if (serverNum > 0) {
+                if (!applySelectedServer(serverNum, true, false)) {
+                    return false;
+                }
+            }
+
+            // 2. Persist credentials inside active JVM RecordStore via nro.ag
             Method saveStr = getTypedMethod(clsAg, "b", true, void.class, String.class, String.class);
             Method saveInt = getTypedMethod(clsAg, "a", true, void.class, String.class, int.class);
             if (!cleanUser.isEmpty() && saveStr != null) {
@@ -1561,14 +2016,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 saveInt.invoke(null, "check", 1);
             }
 
-            if (serverNum >= 1 && serverNum <= 13) {
-                int svIdx = serverNum - 1;
-                Field fDn = getTypedField(clsAk, "dn", int.class);
-                if (fDn != null) fDn.setInt(null, svIdx);
-                if (saveInt != null) saveInt.invoke(null, "svselect", svIdx);
-            }
-
-            // 2. Spawn asynchronous worker inside JVM to disconnect old session and trigger LoginScr login
+            // 3. Spawn asynchronous worker inside JVM to disconnect old session, connect new server, and trigger LoginScr login
             synchronized (loginLock) {
                 if (directLoginThread != null && directLoginThread.isAlive()) {
                     directLoginThread.interrupt();
@@ -1583,6 +2031,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             }
             return true;
         } catch (Throwable t) {
+            lastLoginError = "Lỗi directLogin: " + t.getMessage();
             System.out.println("[BRIDGE] directLogin error: " + t);
             return false;
         }
@@ -1603,6 +2052,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             }
             Thread.sleep(350);
             if (Thread.currentThread().isInterrupted()) return;
+
+            // Re-apply selected server host/port/language/label and open connection strictly to the NEW server
+            if (serverNum > 0) {
+                if (!applySelectedServer(serverNum, true, true)) {
+                    System.out.println("[BRIDGE] DirectLogin-Worker aborted: " + lastLoginError);
+                    return;
+                }
+                Thread.sleep(200);
+                if (Thread.currentThread().isInterrupted()) return;
+            }
 
             // Populate LoginScr TFields (e=user, b=pass) using type-safe reflection
             if (clsCr != null && clsCJ != null) {
@@ -1647,6 +2106,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 }
             }
             if (!Thread.currentThread().isInterrupted() && mJ != null) {
+                if (serverNum > 0) {
+                    applySelectedServer(serverNum, true, true);
+                }
                 mJ.invoke(null);
             }
         } catch (InterruptedException ie) {
@@ -1656,8 +2118,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
-    // Direct JVM Canvas Framebuffer Screenshot (240x360 JPEG)
+    // Direct JVM Canvas Framebuffer Screenshot (240x360 JPEG) + Reusable Buffer & Delta Hash
     private static volatile Component cachedCanvasComp = null;
+    private static BufferedImage reusableFrameImg = null;
+    private static ByteArrayOutputStream reusableJpegBaos = null;
+    private static ImageWriter cachedJpegWriter = null;
+    private static long lastFrameHash = 0L;
+    private static long lastFrameSeq = 0L;
+    private static int lastFrameQuality = -1;
+    private static byte[] lastFrameJpeg = null;
+    private static final byte[] NOT_MODIFIED_SENTINEL = new byte[0];
 
     private static Component findDisplayCanvas(Container root) {
         if (root == null) return null;
@@ -1680,40 +2150,132 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return null;
     }
 
-    public static byte[] captureScreenshotJpeg() {
-        synchronized (screenshotLock) {
-            try {
-                Component comp = cachedCanvasComp;
-                if (comp == null || !comp.isDisplayable() || comp.getWidth() <= 0 || comp.getHeight() <= 0) {
-                    Window[] windows = Window.getWindows();
-                    for (int i = 0; i < windows.length; i++) {
-                        if (windows[i].isShowing()) {
-                            comp = findDisplayCanvas(windows[i]);
-                            if (comp != null) {
-                                cachedCanvasComp = comp;
-                                break;
-                            }
-                        }
+    private static long hashFramePixels(BufferedImage img) {
+        try {
+            if (img != null && img.getRaster().getDataBuffer() instanceof DataBufferInt) {
+                int[] pixels = ((DataBufferInt) img.getRaster().getDataBuffer()).getData();
+                long h = 0xcbf29ce484222325L;
+                for (int i = 0; i < pixels.length; i++) {
+                    h ^= (pixels[i] & 0xffffffffL);
+                    h *= 0x100000001b3L;
+                }
+                return h;
+            }
+        } catch (Throwable ignored) {}
+        return System.nanoTime();
+    }
+
+    private static Component resolveCanvasComponent() {
+        Component comp = cachedCanvasComp;
+        if (comp == null || !comp.isDisplayable() || comp.getWidth() <= 0 || comp.getHeight() <= 0) {
+            Window[] windows = Window.getWindows();
+            for (int i = 0; i < windows.length; i++) {
+                if (windows[i].isShowing()) {
+                    comp = findDisplayCanvas(windows[i]);
+                    if (comp != null) {
+                        cachedCanvasComp = comp;
+                        break;
                     }
                 }
+            }
+        }
+        return comp;
+    }
+
+    public static byte[] captureFrameBytes(int quality, long sinceSeq, long[] outSeq) {
+        int q = Math.max(30, Math.min(95, quality));
+        synchronized (screenshotLock) {
+            try {
+                Component comp = resolveCanvasComponent();
                 if (comp == null) return null;
 
-                BufferedImage img = new BufferedImage(240, 360, BufferedImage.TYPE_INT_RGB);
-                Graphics2D g2 = img.createGraphics();
+                if (reusableFrameImg == null) {
+                    reusableFrameImg = new BufferedImage(240, 360, BufferedImage.TYPE_INT_RGB);
+                }
+                Graphics2D g2 = reusableFrameImg.createGraphics();
                 try {
                     comp.paint(g2);
                 } finally {
                     g2.dispose();
                 }
 
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(16384);
-                ImageIO.write(img, "jpg", baos);
-                byte[] bytes = baos.toByteArray();
-                return (bytes != null && bytes.length > 200) ? bytes : null;
+                long hash = hashFramePixels(reusableFrameImg);
+                if (lastFrameSeq > 0L && hash == lastFrameHash) {
+                    if (outSeq != null && outSeq.length > 0) outSeq[0] = lastFrameSeq;
+                    if (sinceSeq == lastFrameSeq && lastFrameQuality == q) {
+                        return NOT_MODIFIED_SENTINEL;
+                    }
+                    if (lastFrameJpeg != null && lastFrameQuality == q && lastFrameJpeg.length > 200) {
+                        return lastFrameJpeg;
+                    }
+                } else {
+                    lastFrameSeq++;
+                    lastFrameHash = hash;
+                }
+
+                if (reusableJpegBaos == null) {
+                    reusableJpegBaos = new ByteArrayOutputStream(16384);
+                } else {
+                    reusableJpegBaos.reset();
+                }
+
+                byte[] bytes = null;
+                MemoryCacheImageOutputStream mcios = null;
+                try {
+                    if (cachedJpegWriter == null) {
+                        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+                        if (writers.hasNext()) {
+                            cachedJpegWriter = writers.next();
+                        }
+                    }
+                    if (cachedJpegWriter != null) {
+                        mcios = new MemoryCacheImageOutputStream(reusableJpegBaos);
+                        ImageWriteParam param = cachedJpegWriter.getDefaultWriteParam();
+                        if (param.canWriteCompressed()) {
+                            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                            param.setCompressionQuality(q / 100.0f);
+                        }
+                        cachedJpegWriter.setOutput(mcios);
+                        cachedJpegWriter.write(null, new IIOImage(reusableFrameImg, null, null), param);
+                        mcios.flush();
+                        bytes = reusableJpegBaos.toByteArray();
+                    } else {
+                        ImageIO.write(reusableFrameImg, "jpg", reusableJpegBaos);
+                        bytes = reusableJpegBaos.toByteArray();
+                    }
+                } catch (Throwable encodeErr) {
+                    if (cachedJpegWriter != null) {
+                        try { cachedJpegWriter.dispose(); } catch (Throwable ignored) {}
+                        cachedJpegWriter = null;
+                    }
+                    reusableJpegBaos.reset();
+                    ImageIO.write(reusableFrameImg, "jpg", reusableJpegBaos);
+                    bytes = reusableJpegBaos.toByteArray();
+                } finally {
+                    if (cachedJpegWriter != null) {
+                        try { cachedJpegWriter.setOutput(null); } catch (Throwable ignored) {}
+                    }
+                    if (mcios != null) {
+                        try { mcios.close(); } catch (Throwable ignored) {}
+                    }
+                }
+
+                if (bytes != null && bytes.length > 200) {
+                    lastFrameJpeg = bytes;
+                    lastFrameQuality = q;
+                    if (outSeq != null && outSeq.length > 0) outSeq[0] = lastFrameSeq;
+                    return bytes;
+                }
+                return null;
             } catch (Throwable ignored) {
                 return null;
             }
         }
+    }
+
+    public static byte[] captureScreenshotJpeg() {
+        byte[] bytes = captureFrameBytes(70, -1L, null);
+        return (bytes != null && bytes != NOT_MODIFIED_SENTINEL && bytes.length > 200) ? bytes : null;
     }
 
     // Execute a supported mod action directly without opening the game's chat UI.
@@ -1726,17 +2288,31 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             // 1. Open Xmap menu via nro.f.a().o()
             if ("xmap".equals(lower)) {
                 ensureModControllerInitialized();
+                Class<?> clsCr = getGameClass("nro.cr");
+                Object menuInst = null;
+                if (clsCr != null) {
+                    Field fMenu = getTypedFieldByTypeName(clsCr, "b", "nro.aa");
+                    if (fMenu != null) menuInst = fMenu.get(null);
+                }
+                if (menuInst == null || getMyChar() == null) {
+                    System.out.println("[BRIDGE] Cannot open Xmap menu: not in game or menu not initialized");
+                    return false;
+                }
                 Class<?> cls_f = getGameClass("nro.f");
                 if (cls_f != null) {
                     Method mA = getTypedMethodByReturnName(cls_f, "a", true, "nro.f");
                     Object inst_f = (mA != null) ? mA.invoke(null) : null;
                     if (inst_f != null) {
                         Method mO = getTypedMethod(cls_f, "o", false, void.class);
-                        if (mO != null) mO.invoke(inst_f);
-                        System.out.println("[BRIDGE] Opened Xmap menu via nro.f.a().o()");
-                        return true;
+                        if (mO != null) {
+                            mO.invoke(inst_f);
+                            repaintDisplay();
+                            System.out.println("[BRIDGE] Opened Xmap menu via nro.f.a().o()");
+                            return true;
+                        }
                     }
                 }
+                return false;
             }
 
             // 2. Open Hùng Hero Settings / Lọc Đồ Menu ("cd") via nro.G.a().aK()
@@ -2320,6 +2896,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     continue;
                 }
 
+                // Unstick Xmap capsule wait even when AutoFarm is off (standalone "Bay Ngay")
+                checkAndUnstickXmap();
+
                 if (!autoFarmActive) continue;
 
                 // If an explicit farmThread is currently executing travel/setup, let it finish
@@ -2478,6 +3057,50 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         status.put("autofarm_map", autoFarmMap);
         status.put("autofarm_zone", autoFarmZone);
         status.put("autofarm_mode", autoFarmMode);
+
+        // Expose active server selection & live server list from nro.ak / nro.hero68
+        try {
+            Class<?> clsAk = getGameClass("nro.ak");
+            Class<?> clsHero = getGameClass("nro.hero68");
+            if (clsAk != null) {
+                Field fDn = getTypedField(clsAk, "dn", int.class);
+                Field fNames = getTypedField(clsAk, "m", String[].class);
+                Field fHosts = getTypedField(clsAk, "n", String[].class);
+                Field fPorts = getTypedField(clsAk, "d", short[].class);
+                int svIdx = (fDn != null) ? fDn.getInt(null) : -1;
+                String[] names = (fNames != null) ? (String[]) fNames.get(null) : null;
+                String[] hosts = (fHosts != null) ? (String[]) fHosts.get(null) : null;
+                short[] ports = (fPorts != null) ? (short[]) fPorts.get(null) : null;
+
+                status.put("server_index", svIdx);
+                status.put("server_num", svIdx >= 0 ? (svIdx + 1) : 0);
+                if (names != null && svIdx >= 0 && svIdx < names.length && names[svIdx] != null) {
+                    status.put("server_name", names[svIdx]);
+                }
+                if (hosts != null && ports != null && hosts.length > 0 && ports.length > 0) {
+                    int count = Math.min(hosts.length, ports.length);
+                    List<Map<String, Object>> svList = new ArrayList<Map<String, Object>>(count);
+                    for (int i = 0; i < count; i++) {
+                        Map<String, Object> item = new LinkedHashMap<String, Object>();
+                        item.put("num", i + 1);
+                        item.put("name", (names != null && i < names.length && names[i] != null) ? names[i] : ("Server " + (i + 1)));
+                        item.put("host", hosts[i] != null ? hosts[i] : "");
+                        item.put("port", ports[i] & 0xFFFF);
+                        svList.add(item);
+                    }
+                    status.put("servers", svList);
+                }
+            }
+            if (clsHero != null) {
+                Field fQ = getTypedField(clsHero, "Q", String.class);
+                Field fBc = getTypedField(clsHero, "bC", int.class);
+                if (fQ != null) {
+                    Object qVal = fQ.get(null);
+                    if (qVal != null) status.put("server_host", String.valueOf(qVal));
+                }
+                if (fBc != null) status.put("server_port", fBc.getInt(null));
+            }
+        } catch (Throwable ignored) {}
 
         int currentMapId = -1;
         int currentZoneId = -1;
@@ -2797,6 +3420,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static String httpReasonPhrase(int statusCode) {
         switch (statusCode) {
             case 200: return "OK";
+            case 304: return "Not Modified";
             case 400: return "Bad Request";
             case 404: return "Not Found";
             case 413: return "Payload Too Large";
@@ -2806,414 +3430,546 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
-    private static void writeJsonResponse(OutputStream out, int statusCode, String jsonResp) throws IOException {
+    private static String connectionHeaderBlock(boolean keepAlive) {
+        if (keepAlive) {
+            return "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=500\r\n\r\n";
+        }
+        return "Connection: close\r\n\r\n";
+    }
+
+    private static void writeJsonResponse(OutputStream out, int statusCode, String jsonResp, boolean keepAlive) throws IOException {
         byte[] respBytes = jsonResp.getBytes("UTF-8");
         String header = "HTTP/1.1 " + statusCode + " " + httpReasonPhrase(statusCode) + "\r\n" +
                         "Content-Type: application/json; charset=UTF-8\r\n" +
                         "Content-Length: " + respBytes.length + "\r\n" +
                         "Cache-Control: no-store, no-cache\r\n" +
-                        "Connection: close\r\n\r\n";
+                        connectionHeaderBlock(keepAlive);
         out.write(header.getBytes("UTF-8"));
         out.write(respBytes);
         out.flush();
     }
 
+    private static int parseCoordParam(Map<String, String> params, String key, int defVal) {
+        String raw = params.get(key);
+        if (raw == null) return defVal;
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isNaN(v) || Float.isInfinite(v)) return defVal;
+            return Math.round(v);
+        } catch (Throwable ignored) {
+            return defVal;
+        }
+    }
+
     private static void handleClient(Socket socket) {
-        boolean responseSent = false;
         OutputStream out = null;
         try {
-            socket.setSoTimeout(10000);
             BufferedInputStream in = new BufferedInputStream(socket.getInputStream(), 4096);
             out = socket.getOutputStream();
 
-            String reqLine = readHttpLine(in);
-            if (reqLine == null || reqLine.trim().isEmpty()) {
-                return;
-            }
-
-            String[] reqParts = reqLine.split(" ");
-            String fullPath = reqParts.length > 1 ? reqParts[1] : "/";
-
-            // Read headers (bounded count) to get exact byte Content-Length if POST
-            int contentLength = 0;
-            boolean invalidContentLength = false;
-            String line;
-            int headerCount = 0;
-            while ((line = readHttpLine(in)) != null && !line.isEmpty()) {
-                headerCount++;
-                if (headerCount > MAX_HTTP_HEADER_LINES) {
-                    writeJsonResponse(out, 400, "{\"status\": \"error\", \"error\": \"Too many HTTP headers\"}");
-                    responseSent = true;
-                    return;
-                }
-                if (line.toLowerCase(Locale.ROOT).startsWith("content-length:")) {
+            for (int reqNum = 0; reqNum < 500 && running; reqNum++) {
+                boolean responseSent = false;
+                boolean keepAlive = false;
+                try {
+                    socket.setSoTimeout(reqNum == 0 ? 10000 : 15000);
+                    String reqLine;
                     try {
-                        contentLength = Integer.parseInt(line.substring(15).trim());
-                        if (contentLength < 0) invalidContentLength = true;
-                    } catch (Throwable ignored) {
-                        invalidContentLength = true;
+                        reqLine = readHttpLine(in);
+                    } catch (SocketTimeoutException ste) {
+                        break;
                     }
-                }
-            }
+                    if (reqLine == null || reqLine.trim().isEmpty()) {
+                        break;
+                    }
 
-            if (invalidContentLength) {
-                writeJsonResponse(out, 400, "{\"status\": \"error\", \"error\": \"Invalid Content-Length\"}");
-                responseSent = true;
-                return;
-            }
-            if (contentLength > MAX_HTTP_BODY_BYTES) {
-                writeJsonResponse(out, 413, "{\"status\": \"error\", \"error\": \"Request body too large\"}");
-                responseSent = true;
-                return;
-            }
+                    String[] reqParts = reqLine.split(" ");
+                    String fullPath = reqParts.length > 1 ? reqParts[1] : "/";
 
-            String body = "";
-            if (contentLength > 0) {
-                byte[] buf = new byte[contentLength];
-                int read = 0;
-                while (read < contentLength) {
-                    int r = in.read(buf, read, contentLength - read);
-                    if (r < 0) break;
-                    read += r;
-                }
-                body = new String(buf, 0, read, "UTF-8");
-            }
-
-            String path = fullPath;
-            String query = "";
-            int qIdx = fullPath.indexOf("?");
-            if (qIdx != -1) {
-                path = fullPath.substring(0, qIdx);
-                query = fullPath.substring(qIdx + 1);
-            }
-
-            Map<String, String> params = parseQuery(query);
-            if (!body.isEmpty() && body.contains("=")) {
-                params.putAll(parseQuery(body));
-            }
-
-            String jsonResp = "{}";
-            int statusCode = 200;
-
-            if (path.equals("/api/game/status")) {
-                jsonResp = toJson(getStatus());
-            } else if (path.equals("/api/game/auto_launch")) {
-                boolean ok = autoLaunchMidletIfNeeded();
-                jsonResp = "{\"status\": \"ok\", \"midlet_loaded\": " + ok + ", \"restarting_jvm\": " + jvmRestartScheduled.get() + "}";
-            } else if (path.equals("/api/game/input_key")) {
-                String k = params.get("key");
-                boolean ok = sendKey(k);
-                if (ok) {
-                    jsonResp = "{\"status\": \"ok\", \"key\": \"" + escapeJson(k) + "\"}";
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch key\"}";
-                }
-            } else if (path.equals("/api/game/input_click")) {
-                int x = 120;
-                int y = 180;
-                try { x = Math.round(Float.parseFloat(params.get("x"))); } catch (Throwable ignored) {}
-                try { y = Math.round(Float.parseFloat(params.get("y"))); } catch (Throwable ignored) {}
-                boolean ok = sendPointerClick(x, y);
-                if (ok) {
-                    jsonResp = "{\"status\": \"ok\", \"x\": " + x + ", \"y\": " + y + "}";
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch click\"}";
-                }
-            } else if (path.equals("/api/game/input_text")) {
-                String txt = params.get("text") != null ? params.get("text") : "";
-                String fieldHint = params.get("field");
-                String submit = params.get("submit");
-                boolean ok = sendTextInput(txt, fieldHint, submit);
-                if (ok) {
-                    jsonResp = "{\"status\": \"ok\"}";
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"No active text field found\"}";
-                }
-            } else if (path.equals("/api/game/clear_text")) {
-                boolean ok = clearActiveText();
-                if (ok) {
-                    jsonResp = "{\"status\": \"ok\", \"cleared\": true}";
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"cleared\": false, \"error\": \"No active text field found\"}";
-                }
-            } else if (path.equals("/api/game/open_account_dialog")) {
-                boolean ok = openAccountDialog();
-                if (ok) {
-                    jsonResp = "{\"status\": \"ok\"}";
-                } else {
-                    statusCode = 500;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Could not open LoginScr\"}";
-                }
-            } else if (path.equals("/api/game/xmap")) {
-                String mapStr = params.get("map");
-                if (mapStr != null && !mapStr.trim().isEmpty()) {
-                    try {
-                        int mapId = Integer.parseInt(mapStr.trim());
-                        if (autoFarmActive) {
-                            autoFarmMap = mapId;
-                            saveAutoFarmState();
+                    // Read headers (bounded count) to get exact byte Content-Length and Connection persistence
+                    int contentLength = 0;
+                    boolean invalidContentLength = false;
+                    String line;
+                    int headerCount = 0;
+                    while ((line = readHttpLine(in)) != null && !line.isEmpty()) {
+                        headerCount++;
+                        if (headerCount > MAX_HTTP_HEADER_LINES) {
+                            writeJsonResponse(out, 400, "{\"status\": \"error\", \"error\": \"Too many HTTP headers\"}", false);
+                            responseSent = true;
+                            return;
                         }
-                        lastWatchdogTravelMs = System.currentTimeMillis();
-                        boolean ok = travelToMap(mapId);
+                        String lowerLine = line.toLowerCase(Locale.ROOT);
+                        if (lowerLine.startsWith("content-length:")) {
+                            try {
+                                contentLength = Integer.parseInt(line.substring(15).trim());
+                                if (contentLength < 0) invalidContentLength = true;
+                            } catch (Throwable ignored) {
+                                invalidContentLength = true;
+                            }
+                        } else if (lowerLine.startsWith("connection:")) {
+                            String connVal = lowerLine.substring(11).trim();
+                            if (connVal.indexOf("close") >= 0) {
+                                keepAlive = false;
+                            } else if (connVal.indexOf("keep-alive") >= 0) {
+                                keepAlive = true;
+                            }
+                        }
+                    }
+
+                    if (invalidContentLength) {
+                        writeJsonResponse(out, 400, "{\"status\": \"error\", \"error\": \"Invalid Content-Length\"}", false);
+                        responseSent = true;
+                        return;
+                    }
+                    if (contentLength > MAX_HTTP_BODY_BYTES) {
+                        writeJsonResponse(out, 413, "{\"status\": \"error\", \"error\": \"Request body too large\"}", false);
+                        responseSent = true;
+                        return;
+                    }
+
+                    String body = "";
+                    if (contentLength > 0) {
+                        byte[] buf = new byte[contentLength];
+                        int read = 0;
+                        while (read < contentLength) {
+                            int r = in.read(buf, read, contentLength - read);
+                            if (r < 0) break;
+                            read += r;
+                        }
+                        body = new String(buf, 0, read, "UTF-8");
+                    }
+
+                    String path = fullPath;
+                    String query = "";
+                    int qIdx = fullPath.indexOf("?");
+                    if (qIdx != -1) {
+                        path = fullPath.substring(0, qIdx);
+                        query = fullPath.substring(qIdx + 1);
+                    }
+
+                    Map<String, String> params = parseQuery(query);
+                    if (!body.isEmpty() && body.contains("=")) {
+                        params.putAll(parseQuery(body));
+                    }
+
+                    String jsonResp = "{}";
+                    int statusCode = 200;
+
+                    if (path.equals("/api/game/status")) {
+                        jsonResp = toJson(getStatus());
+                    } else if (path.equals("/api/game/auto_launch")) {
+                        boolean ok = autoLaunchMidletIfNeeded();
+                        jsonResp = "{\"status\": \"ok\", \"midlet_loaded\": " + ok + ", \"restarting_jvm\": " + jvmRestartScheduled.get() + "}";
+                    } else if (path.equals("/api/game/input_key")) {
+                        String k = params.get("key");
+                        boolean ok = sendKey(k);
                         if (ok) {
-                            jsonResp = "{\"status\": \"ok\", \"map\": " + mapId + "}";
+                            jsonResp = "{\"status\": \"ok\", \"key\": \"" + escapeJson(k) + "\"}";
                         } else {
-                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not trigger Xmap\", \"map\": " + mapId + "}";
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch key\"}";
                         }
-                    } catch (NumberFormatException nfe) {
-                        statusCode = 400;
-                        jsonResp = "{\"status\": \"error\", \"error\": \"Invalid map parameter: " + escapeJson(mapStr) + "\"}";
-                    }
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Missing map parameter\"}";
-                }
-            } else if (path.equals("/api/game/stop_xmap")) {
-                boolean ok = stopXmap();
-                jsonResp = "{\"status\": \"" + (ok ? "ok" : "error") + "\"}";
-            } else if (path.equals("/api/game/anti_stuck")) {
-                autoLaunchMidletIfNeeded();
-                stopXmap();
-                dismissDialog();
-                try {
-                    Class<?> clsQ = getGameClass("nro.Q");
-                    if (clsQ != null) {
-                        Method mBo = getTypedMethod(clsQ, "bo", true, void.class);
-                        if (mBo != null) mBo.invoke(null);
-                    }
-                    Class<?> clsBR = getGameClass("nro.bR");
-                    if (clsBR != null) {
-                        Field fStaticChat = getTypedFieldByTypeName(clsBR, "a", "nro.bR");
-                        Object chatInst = (fStaticChat != null) ? fStaticChat.get(null) : null;
-                        if (chatInst != null) {
-                            Field fShow = getTypedField(clsBR, "bf", boolean.class);
-                            if (fShow != null) fShow.setBoolean(chatInst, false);
+                    } else if (path.equals("/api/game/input_key_down")) {
+                        String k = params.get("key");
+                        boolean ok = sendKeyDown(k);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"key\": \"" + escapeJson(k) + "\"}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch key_down\"}";
                         }
-                    }
-                    Class<?> clsI = getGameClass("nro.i");
-                    if (clsI != null) {
-                        Field fIm = getTypedField(clsI, "m", boolean.class);
-                        if (fIm != null) fIm.setBoolean(null, false);
-                    }
-                } catch (Throwable ignored) {}
-                repaintDisplay();
-                jsonResp = "{\"status\": \"ok\"}";
-            } else if (path.equals("/api/game/dismiss_dialog")) {
-                dismissDialog();
-                jsonResp = "{\"status\": \"ok\"}";
-            } else if (path.equals("/api/game/cmd")) {
-                String cmd = params.get("cmd");
-                if (cmd != null && !cmd.trim().isEmpty()) {
-                    String[] subCmds = cmd.split("[,;]");
-                    boolean anyExecuted = false;
-                    boolean anyNonEmpty = false;
-                    for (String sc : subCmds) {
-                        sc = sc.trim();
-                        if (!sc.isEmpty()) {
-                            anyNonEmpty = true;
-                            if (executeChatCmd(sc)) {
-                                anyExecuted = true;
+                    } else if (path.equals("/api/game/input_key_up")) {
+                        String k = params.get("key");
+                        boolean ok = sendKeyUp(k);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"key\": \"" + escapeJson(k) + "\"}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch key_up\"}";
+                        }
+                    } else if (path.equals("/api/game/input_click")) {
+                        int x = parseCoordParam(params, "x", 120);
+                        int y = parseCoordParam(params, "y", 180);
+                        boolean ok = sendPointerClick(x, y);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"x\": " + x + ", \"y\": " + y + "}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch click\"}";
+                        }
+                    } else if (path.equals("/api/game/input_pointer_down")) {
+                        int x = parseCoordParam(params, "x", 120);
+                        int y = parseCoordParam(params, "y", 180);
+                        boolean ok = sendPointerDown(x, y);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"x\": " + x + ", \"y\": " + y + "}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch pointer_down\"}";
+                        }
+                    } else if (path.equals("/api/game/input_pointer_drag")) {
+                        int x = parseCoordParam(params, "x", 120);
+                        int y = parseCoordParam(params, "y", 180);
+                        boolean ok = sendPointerDrag(x, y);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"x\": " + x + ", \"y\": " + y + "}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch pointer_drag\"}";
+                        }
+                    } else if (path.equals("/api/game/input_pointer_up")) {
+                        int x = parseCoordParam(params, "x", 120);
+                        int y = parseCoordParam(params, "y", 180);
+                        boolean ok = sendPointerUp(x, y);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"x\": " + x + ", \"y\": " + y + "}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not dispatch pointer_up\"}";
+                        }
+                    } else if (path.equals("/api/game/input_release_all")) {
+                        releaseAllInputs();
+                        jsonResp = "{\"status\": \"ok\"}";
+                    } else if (path.equals("/api/game/input_text")) {
+                        String txt = params.get("text") != null ? params.get("text") : "";
+                        String fieldHint = params.get("field");
+                        String submit = params.get("submit");
+                        boolean ok = sendTextInput(txt, fieldHint, submit);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\"}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"No active text field found\"}";
+                        }
+                    } else if (path.equals("/api/game/clear_text")) {
+                        boolean ok = clearActiveText();
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"cleared\": true}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"cleared\": false, \"error\": \"No active text field found\"}";
+                        }
+                    } else if (path.equals("/api/game/open_account_dialog")) {
+                        boolean ok = openAccountDialog();
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\"}";
+                        } else {
+                            statusCode = 500;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Could not open LoginScr\"}";
+                        }
+                    } else if (path.equals("/api/game/xmap")) {
+                        String mapStr = params.get("map");
+                        if (mapStr != null && !mapStr.trim().isEmpty()) {
+                            try {
+                                int mapId = Integer.parseInt(mapStr.trim());
+                                if (autoFarmActive) {
+                                    autoFarmMap = mapId;
+                                    saveAutoFarmState();
+                                }
+                                lastWatchdogTravelMs = System.currentTimeMillis();
+                                boolean ok = travelToMap(mapId);
+                                if (ok) {
+                                    jsonResp = "{\"status\": \"ok\", \"map\": " + mapId + "}";
+                                } else {
+                                    String errMsg = (lastXmapError != null && !lastXmapError.isEmpty()) ? lastXmapError : "Could not trigger Xmap";
+                                    jsonResp = "{\"status\": \"error\", \"error\": \"" + escapeJson(errMsg) + "\", \"map\": " + mapId + "}";
+                                }
+                            } catch (NumberFormatException nfe) {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Invalid map parameter: " + escapeJson(mapStr) + "\"}";
                             }
-                            try { Thread.sleep(80); } catch (Throwable ignored) {}
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Missing map parameter\"}";
                         }
-                    }
-                    if (!anyNonEmpty) {
-                        statusCode = 400;
-                        jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
-                    } else if (anyExecuted) {
-                        jsonResp = "{\"status\": \"ok\", \"cmd\": \"" + escapeJson(cmd) + "\"}";
-                    } else {
-                        statusCode = 503;
-                        jsonResp = "{\"status\": \"error\", \"error\": \"Game not ready for command\", \"cmd\": \"" + escapeJson(cmd) + "\"}";
-                    }
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
-                }
-            } else if (path.equals("/api/game/mod_action")) {
-                String cmd = params.get("cmd");
-                if (cmd != null && !cmd.trim().isEmpty()) {
-                    String[] actions = cmd.split("[,;]");
-                    String failedAction = null;
-                    boolean anyNonEmpty = false;
-                    for (String action : actions) {
-                        action = action.trim();
-                        if (!action.isEmpty()) {
-                            anyNonEmpty = true;
-                            if (!executeModAction(action)) {
-                                failedAction = action;
-                                break;
+                    } else if (path.equals("/api/game/stop_xmap")) {
+                        boolean ok = stopXmap();
+                        jsonResp = "{\"status\": \"" + (ok ? "ok" : "error") + "\"}";
+                    } else if (path.equals("/api/game/anti_stuck")) {
+                        releaseAllInputs();
+                        autoLaunchMidletIfNeeded();
+                        stopXmap();
+                        dismissDialog();
+                        try {
+                            Class<?> clsQ = getGameClass("nro.Q");
+                            if (clsQ != null) {
+                                Method mBo = getTypedMethod(clsQ, "bo", true, void.class);
+                                if (mBo != null) mBo.invoke(null);
+                            }
+                            Class<?> clsBR = getGameClass("nro.bR");
+                            if (clsBR != null) {
+                                Field fStaticChat = getTypedFieldByTypeName(clsBR, "a", "nro.bR");
+                                Object chatInst = (fStaticChat != null) ? fStaticChat.get(null) : null;
+                                if (chatInst != null) {
+                                    Field fShow = getTypedField(clsBR, "bf", boolean.class);
+                                    if (fShow != null) fShow.setBoolean(chatInst, false);
+                                }
+                            }
+                            Class<?> clsI = getGameClass("nro.i");
+                            if (clsI != null) {
+                                Field fIm = getTypedField(clsI, "m", boolean.class);
+                                if (fIm != null) fIm.setBoolean(null, false);
+                            }
+                        } catch (Throwable ignored) {}
+                        repaintDisplay();
+                        jsonResp = "{\"status\": \"ok\"}";
+                    } else if (path.equals("/api/game/dismiss_dialog")) {
+                        dismissDialog();
+                        jsonResp = "{\"status\": \"ok\"}";
+                    } else if (path.equals("/api/game/cmd")) {
+                        String cmd = params.get("cmd");
+                        if (cmd != null && !cmd.trim().isEmpty()) {
+                            String[] subCmds = cmd.split("[,;]");
+                            boolean anyExecuted = false;
+                            boolean anyNonEmpty = false;
+                            for (String sc : subCmds) {
+                                sc = sc.trim();
+                                if (!sc.isEmpty()) {
+                                    anyNonEmpty = true;
+                                    if (executeChatCmd(sc)) {
+                                        anyExecuted = true;
+                                    }
+                                    try { Thread.sleep(80); } catch (Throwable ignored) {}
+                                }
+                            }
+                            if (!anyNonEmpty) {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
+                            } else if (anyExecuted) {
+                                jsonResp = "{\"status\": \"ok\", \"cmd\": \"" + escapeJson(cmd) + "\"}";
+                            } else {
+                                statusCode = 503;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Game not ready for command\", \"cmd\": \"" + escapeJson(cmd) + "\"}";
+                            }
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
+                        }
+                    } else if (path.equals("/api/game/mod_action")) {
+                        String cmd = params.get("cmd");
+                        if (cmd != null && !cmd.trim().isEmpty()) {
+                            String[] actions = cmd.split("[,;]");
+                            String failedAction = null;
+                            boolean anyNonEmpty = false;
+                            for (String action : actions) {
+                                action = action.trim();
+                                if (!action.isEmpty()) {
+                                    anyNonEmpty = true;
+                                    if (!executeModAction(action)) {
+                                        failedAction = action;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!anyNonEmpty) {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
+                            } else if (failedAction == null) {
+                                jsonResp = "{\"status\": \"ok\", \"cmd\": \"" + escapeJson(cmd) + "\"}";
+                            } else {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Unsupported mod action: " + escapeJson(failedAction) + "\"}";
+                            }
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
+                        }
+                    } else if (path.equals("/api/game/configure_punch")) {
+                        int skillNumber = configurePunchSkill();
+                        if (skillNumber <= 0) skillNumber = 1;
+                        jsonResp = "{\"status\": \"ok\", \"skill\": " + skillNumber + "}";
+                    } else if (path.equals("/api/game/auto_farm")) {
+                        // Batch auto farm sequence with smart map travel & persistent 24/7 state
+                        final String mapStr = params.get("map");
+                        final String zoneStr = params.get("zone") != null ? params.get("zone") : "";
+                        final String rawMode = params.get("mode");
+                        final String mode = (rawMode != null && !rawMode.trim().isEmpty()) ? rawMode.trim() : "all";
+
+                        int parsedMap = -1;
+                        if (mapStr != null) {
+                            String ms = mapStr.trim();
+                            if (!ms.isEmpty() && !ms.equalsIgnoreCase("xmap") && !ms.equalsIgnoreCase("keep") && !ms.equals("-1")) {
+                                try { parsedMap = Integer.parseInt(ms); } catch (Throwable ignored) {}
                             }
                         }
-                    }
-                    if (!anyNonEmpty) {
-                        statusCode = 400;
-                        jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
-                    } else if (failedAction == null) {
-                        jsonResp = "{\"status\": \"ok\", \"cmd\": \"" + escapeJson(cmd) + "\"}";
+                        int parsedZone = -1;
+                        if (!zoneStr.trim().isEmpty()) {
+                            try { parsedZone = Integer.parseInt(zoneStr.trim()); } catch (Throwable ignored) {}
+                        }
+
+                        boolean needMapTravel;
+                        synchronized (farmLock) {
+                            autoFarmActive = true;
+                            autoFarmMap = parsedMap;
+                            autoFarmZone = parsedZone;
+                            autoFarmMode = mode;
+                            saveAutoFarmState();
+
+                            if (farmThread != null && farmThread.isAlive()) {
+                                farmThread.interrupt();
+                            }
+
+                            // Configure punch skill immediately
+                            configurePunchSkill();
+
+                            // Check if we need to travel to another map first
+                            Map<String, Object> curStat = getStatus();
+                            final Integer initialCurMap = (Integer) curStat.get("map_id");
+
+                            // If user didn't pick a map and character is sitting in a safe town (no monsters),
+                            // auto-select the first mob training map for this planet:
+                            int targetMapCandidate = parsedMap;
+                            if (targetMapCandidate < 0 && initialCurMap != null) {
+                                int curM = initialCurMap.intValue();
+                                if (curM == 0) targetMapCandidate = 1;        // Trái Đất: Làng Aru -> Đồi hoa cúc
+                                else if (curM == 7) targetMapCandidate = 8;   // Namếc: Làng Mori -> Đồi nấm tím
+                                else if (curM == 14) targetMapCandidate = 15; // Xayda: Làng Kakarot -> Đồi hoang
+                            }
+                            final int effectiveTargetMap = targetMapCandidate;
+                            if (effectiveTargetMap >= 0) {
+                                autoFarmMap = effectiveTargetMap;
+                                saveAutoFarmState();
+                            }
+
+                            needMapTravel = (effectiveTargetMap >= 0 && (initialCurMap == null || initialCurMap.intValue() != effectiveTargetMap));
+
+                            setModFlag("alogin", true);
+                            setModFlag("sz", true);
+                            setModFlag("checklag", true);
+
+                            if (needMapTravel) {
+                                // Pause conflicting auto loops and start Xmap immediately on this request
+                                lastWatchdogTravelMs = System.currentTimeMillis();
+                                travelToMap(effectiveTargetMap);
+                            } else {
+                                // Already at target map (or keeping current map): apply flags immediately
+                                applyFarmModeFlags(mode);
+                                setModFlag("locdo", true);
+                                setModFlag("anhat", true);
+                                executeModAction("s20");
+                            }
+
+                            Thread nextFarm = new Thread(
+                                new GameBridgeAgent(TASK_AUTO_FARM, null, null, null, 0, needMapTravel, initialCurMap, effectiveTargetMap, mode),
+                                "AutoFarm-Worker"
+                            );
+                            nextFarm.setDaemon(true);
+                            farmThread = nextFarm;
+                            nextFarm.start();
+                        }
+
+                        jsonResp = "{\"status\": \"ok\", \"message\": \"Auto farm started\", \"map\": \"" + autoFarmMap +
+                                   "\", \"traveling\": " + needMapTravel +
+                                   ", \"zone\": \"" + escapeJson(zoneStr) +
+                                   "\", \"mode\": \"" + escapeJson(mode) + "\"}";
+                    } else if (path.equals("/api/game/stop_farm")) {
+                        synchronized (farmLock) {
+                            autoFarmActive = false;
+                            saveAutoFarmState();
+                            if (farmThread != null && farmThread.isAlive()) {
+                                farmThread.interrupt();
+                            }
+                            farmThread = null;
+                        }
+                        stopXmap();
+                        setModFlag("ts", false);
+                        setModFlag("tdlt", false);
+                        setModFlag("gb", false);
+                        setModFlag("kvt", false);
+                        setModFlag("ak", false);
+                        setModFlag("xdh", false);
+                        setModFlag("annguoi", false);
+                        jsonResp = "{\"status\": \"ok\", \"message\": \"Auto farm stopped & graphics restored\"}";
+                    } else if (path.equals("/api/game/login")) {
+                        String u = params.get("user");
+                        String p = params.get("pass");
+                        String svStr = params.get("server");
+                        int sv = 0;
+                        if (svStr != null && !svStr.trim().isEmpty()) {
+                            try { sv = Integer.parseInt(svStr.trim()); } catch (Throwable ignored) {}
+                        }
+                        boolean ok = directLogin(u, p, sv);
+                        if (ok) {
+                            jsonResp = "{\"status\": \"ok\", \"method\": \"direct_jvm\", \"server\": " + sv + "}";
+                        } else {
+                            statusCode = 500;
+                            String errMsg = (lastLoginError != null && !lastLoginError.isEmpty()) ? lastLoginError : "Could not invoke direct JVM login";
+                            jsonResp = "{\"status\": \"error\", \"error\": \"" + escapeJson(errMsg) + "\"}";
+                        }
+                    } else if (path.equals("/api/game/frame")) {
+                        int q = 62;
+                        long sinceSeq = -1L;
+                        try {
+                            if (params.get("q") != null) q = Integer.parseInt(params.get("q").trim());
+                        } catch (Throwable ignored) {}
+                        try {
+                            if (params.get("since") != null) sinceSeq = Long.parseLong(params.get("since").trim());
+                        } catch (Throwable ignored) {}
+
+                        long[] seqOut = new long[1];
+                        byte[] imgBytes = captureFrameBytes(q, sinceSeq, seqOut);
+                        if (imgBytes == NOT_MODIFIED_SENTINEL) {
+                            String hdr304 = "HTTP/1.1 304 Not Modified\r\n" +
+                                            "X-Frame-Seq: " + seqOut[0] + "\r\n" +
+                                            "Cache-Control: no-store, no-cache\r\n" +
+                                            connectionHeaderBlock(keepAlive);
+                            out.write(hdr304.getBytes("UTF-8"));
+                            out.flush();
+                            responseSent = true;
+                            if (!keepAlive) break;
+                            continue;
+                        } else if (imgBytes != null) {
+                            String imgHeader = "HTTP/1.1 200 OK\r\n" +
+                                               "Content-Type: image/jpeg\r\n" +
+                                               "Content-Length: " + imgBytes.length + "\r\n" +
+                                               "X-Frame-Seq: " + seqOut[0] + "\r\n" +
+                                               "Cache-Control: no-store, no-cache\r\n" +
+                                               connectionHeaderBlock(keepAlive);
+                            out.write(imgHeader.getBytes("UTF-8"));
+                            out.write(imgBytes);
+                            out.flush();
+                            responseSent = true;
+                            if (!keepAlive) break;
+                            continue;
+                        } else {
+                            statusCode = 503;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Canvas not ready\"}";
+                        }
+                    } else if (path.equals("/api/game/screenshot")) {
+                        byte[] imgBytes = captureScreenshotJpeg();
+                        if (imgBytes != null) {
+                            String imgHeader = "HTTP/1.1 200 OK\r\n" +
+                                               "Content-Type: image/jpeg\r\n" +
+                                               "Content-Length: " + imgBytes.length + "\r\n" +
+                                               "Cache-Control: no-store, no-cache\r\n" +
+                                               connectionHeaderBlock(keepAlive);
+                            out.write(imgHeader.getBytes("UTF-8"));
+                            out.write(imgBytes);
+                            out.flush();
+                            responseSent = true;
+                            if (!keepAlive) break;
+                            continue;
+                        } else {
+                            statusCode = 503;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Canvas not ready\"}";
+                        }
                     } else {
-                        statusCode = 400;
-                        jsonResp = "{\"status\": \"error\", \"error\": \"Unsupported mod action: " + escapeJson(failedAction) + "\"}";
-                    }
-                } else {
-                    statusCode = 400;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Missing cmd parameter\"}";
-                }
-            } else if (path.equals("/api/game/configure_punch")) {
-                int skillNumber = configurePunchSkill();
-                if (skillNumber <= 0) skillNumber = 1;
-                jsonResp = "{\"status\": \"ok\", \"skill\": " + skillNumber + "}";
-            } else if (path.equals("/api/game/auto_farm")) {
-                // Batch auto farm sequence with smart map travel & persistent 24/7 state
-                final String mapStr = params.get("map");
-                final String zoneStr = params.get("zone") != null ? params.get("zone") : "";
-                final String rawMode = params.get("mode");
-                final String mode = (rawMode != null && !rawMode.trim().isEmpty()) ? rawMode.trim() : "all";
-
-                int parsedMap = -1;
-                if (mapStr != null) {
-                    String ms = mapStr.trim();
-                    if (!ms.isEmpty() && !ms.equalsIgnoreCase("xmap") && !ms.equalsIgnoreCase("keep") && !ms.equals("-1")) {
-                        try { parsedMap = Integer.parseInt(ms); } catch (Throwable ignored) {}
-                    }
-                }
-                int parsedZone = -1;
-                if (!zoneStr.trim().isEmpty()) {
-                    try { parsedZone = Integer.parseInt(zoneStr.trim()); } catch (Throwable ignored) {}
-                }
-
-                boolean needMapTravel;
-                synchronized (farmLock) {
-                    autoFarmActive = true;
-                    autoFarmMap = parsedMap;
-                    autoFarmZone = parsedZone;
-                    autoFarmMode = mode;
-                    saveAutoFarmState();
-
-                    if (farmThread != null && farmThread.isAlive()) {
-                        farmThread.interrupt();
+                        statusCode = 404;
+                        jsonResp = "{\"status\": \"error\", \"error\": \"Not found\"}";
                     }
 
-                    // Configure punch skill immediately
-                    configurePunchSkill();
-
-                    // Check if we need to travel to another map first
-                    Map<String, Object> curStat = getStatus();
-                    final Integer initialCurMap = (Integer) curStat.get("map_id");
-
-                    // If user didn't pick a map and character is sitting in a safe town (no monsters),
-                    // auto-select the first mob training map for this planet:
-                    int targetMapCandidate = parsedMap;
-                    if (targetMapCandidate < 0 && initialCurMap != null) {
-                        int curM = initialCurMap.intValue();
-                        if (curM == 0) targetMapCandidate = 1;        // Trái Đất: Làng Aru -> Đồi hoa cúc
-                        else if (curM == 7) targetMapCandidate = 8;   // Namếc: Làng Mori -> Đồi nấm tím
-                        else if (curM == 14) targetMapCandidate = 15; // Xayda: Làng Kakarot -> Đồi hoang
-                    }
-                    final int effectiveTargetMap = targetMapCandidate;
-                    if (effectiveTargetMap >= 0) {
-                        autoFarmMap = effectiveTargetMap;
-                        saveAutoFarmState();
-                    }
-
-                    needMapTravel = (effectiveTargetMap >= 0 && (initialCurMap == null || initialCurMap.intValue() != effectiveTargetMap));
-
-                    setModFlag("alogin", true);
-                    setModFlag("sz", true);
-                    setModFlag("checklag", true);
-
-                    if (needMapTravel) {
-                        // Pause conflicting auto loops and start Xmap immediately on this request
-                        lastWatchdogTravelMs = System.currentTimeMillis();
-                        travelToMap(effectiveTargetMap);
-                    } else {
-                        // Already at target map (or keeping current map): apply flags immediately
-                        applyFarmModeFlags(mode);
-                        setModFlag("locdo", true);
-                        setModFlag("anhat", true);
-                        executeModAction("s20");
-                    }
-
-                    Thread nextFarm = new Thread(
-                        new GameBridgeAgent(TASK_AUTO_FARM, null, null, null, 0, needMapTravel, initialCurMap, effectiveTargetMap, mode),
-                        "AutoFarm-Worker"
-                    );
-                    nextFarm.setDaemon(true);
-                    farmThread = nextFarm;
-                    nextFarm.start();
-                }
-
-                jsonResp = "{\"status\": \"ok\", \"message\": \"Auto farm started\", \"map\": \"" + autoFarmMap +
-                           "\", \"traveling\": " + needMapTravel +
-                           ", \"zone\": \"" + escapeJson(zoneStr) +
-                           "\", \"mode\": \"" + escapeJson(mode) + "\"}";
-            } else if (path.equals("/api/game/stop_farm")) {
-                synchronized (farmLock) {
-                    autoFarmActive = false;
-                    saveAutoFarmState();
-                    if (farmThread != null && farmThread.isAlive()) {
-                        farmThread.interrupt();
-                    }
-                    farmThread = null;
-                }
-                stopXmap();
-                setModFlag("ts", false);
-                setModFlag("tdlt", false);
-                setModFlag("gb", false);
-                setModFlag("kvt", false);
-                setModFlag("ak", false);
-                setModFlag("xdh", false);
-                setModFlag("annguoi", false);
-                jsonResp = "{\"status\": \"ok\", \"message\": \"Auto farm stopped & graphics restored\"}";
-            } else if (path.equals("/api/game/login")) {
-                String u = params.get("user");
-                String p = params.get("pass");
-                String svStr = params.get("server");
-                int sv = 0;
-                if (svStr != null && !svStr.trim().isEmpty()) {
-                    try { sv = Integer.parseInt(svStr.trim()); } catch (Throwable ignored) {}
-                }
-                boolean ok = directLogin(u, p, sv);
-                if (ok) {
-                    jsonResp = "{\"status\": \"ok\", \"method\": \"direct_jvm\", \"server\": " + sv + "}";
-                } else {
-                    statusCode = 500;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Could not invoke direct JVM login\"}";
-                }
-            } else if (path.equals("/api/game/screenshot")) {
-                byte[] imgBytes = captureScreenshotJpeg();
-                if (imgBytes != null) {
-                    String imgHeader = "HTTP/1.1 200 OK\r\n" +
-                                       "Content-Type: image/jpeg\r\n" +
-                                       "Content-Length: " + imgBytes.length + "\r\n" +
-                                       "Cache-Control: no-store, no-cache\r\n" +
-                                       "Connection: close\r\n\r\n";
-                    out.write(imgHeader.getBytes("UTF-8"));
-                    out.write(imgBytes);
-                    out.flush();
+                    writeJsonResponse(out, statusCode, jsonResp, keepAlive);
                     responseSent = true;
-                    return;
-                } else {
-                    statusCode = 503;
-                    jsonResp = "{\"status\": \"error\", \"error\": \"Canvas not ready\"}";
+                    if (!keepAlive) break;
+                } catch (Throwable t) {
+                    if (!responseSent && out != null && !(t instanceof SocketException) && !(t instanceof SocketTimeoutException)) {
+                        try {
+                            writeJsonResponse(out, 500, "{\"status\": \"error\", \"error\": \"Internal bridge error\"}", false);
+                        } catch (Throwable ignored) {}
+                    }
+                    break;
                 }
-            } else {
-                statusCode = 404;
-                jsonResp = "{\"status\": \"error\", \"error\": \"Not found\"}";
             }
-
-            writeJsonResponse(out, statusCode, jsonResp);
-            responseSent = true;
-        } catch (Throwable t) {
-            if (!responseSent && out != null && !(t instanceof SocketException) && !(t instanceof SocketTimeoutException)) {
-                try {
-                    writeJsonResponse(out, 500, "{\"status\": \"error\", \"error\": \"Internal bridge error\"}");
-                } catch (Throwable ignored) {}
-            }
+        } catch (Throwable ignored) {
         } finally {
             try { socket.close(); } catch (Throwable ignored) {}
         }

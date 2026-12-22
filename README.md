@@ -2,16 +2,23 @@
 
 MicroEmulator config and RMS saves are stored under `/data/.microemulator`. Mount a persistent volume at `/data` to retain the saved game account, server, and emulator setup across container replacement. On startup, the emulator copies legacy files from `/root/.microemulator` into this location when needed.
 
-Ứng dụng chạy MicroEmulator trong Xvfb, điều khiển bằng dashboard Flask và `xdotool`. Màn hình game là 240×360; Xvfb dùng 240×384 để chứa thêm vùng menu 24 px của MicroEmulator, phần này được cắt khỏi ảnh gửi lên dashboard.
+Ứng dụng chạy MicroEmulator 2.0.4 trên OpenJDK 8 trong Xvfb (`240×384`), điều khiển qua dashboard Flask (`gunicorn -k gthread`), `GameBridgeAgent` (`-javaagent` tại `127.0.0.1:28888`) và fallback `xdotool`. Màn hình game là `240×360` (cắt bỏ thanh menu `24 px` của MicroEmulator).
+
+## Tính năng chính
+
+- **Live Streaming & Điều khiển độ trễ thấp:** Luồng WebSocket 2 chiều (`/ws/control`) đẩy frame JPEG từ `GameBridgeAgent` (có `304 Not Modified` khi tĩnh, auto-idle 4 FPS khi đứng yên và `ack` backpressure), fallback tự động sang MJPEG (`/api/stream`) hoặc HTTP polling (`/api/screenshot`).
+- **Giữ phím & Kéo/Thả cảm ứng thật:** Hỗ trợ `key_down` / `key_up` và `pointer_down` / `pointer_drag` / `pointer_up` cả trên D-Pad cảm ứng lẫn bàn phím PC, kèm reaper tự nhả phím sau `3.5s` nếu rớt mạng để không kẹt phím.
+- **GameBridgeAgent & AutoFarm 24/7:** Đọc trực tiếp telemetry nhân vật (HP/KI, sức mạnh, tiềm năng, map/khu, hành trang, đồ SKH, bộ chiêu thức), nạp đăng nhập/đổi server trực tiếp trong JVM, Xmap và AutoFarm (TDLT / Tàn Sát / Lọc đồ / Goback).
+- **Quản lý nhiều tài khoản & Cảnh báo:** Lưu profile tài khoản mã hóa (`enc:v1:`) và tự động theo dõi gửi cảnh báo kèm ảnh chụp màn hình qua Telegram Bot / Discord Webhook khi nhặt đồ SKH mới, đầy rương hoặc mất kết nối.
 
 ## ROM và dữ liệu
 
 - Đặt game J2ME hợp lệ tại `roms/NRO.jar` trước khi build.
 - Có thể tải JAR mới lên từ dashboard. File được lưu tại `/data/roms/NRO.jar` và được thay thế nguyên tử sau khi kiểm tra cấu trúc ZIP/JAR.
-- Thư mục `/data` chứa cả ROM tải lên và thông tin đăng nhập đã băm. Gắn persistent volume vào `/data` nếu nền tảng hỗ trợ; nếu không, dữ liệu này có thể mất khi container được thay thế.
+- Thư mục `/data` chứa ROM tải lên, danh sách profile mã hóa, trạng thái AutoFarm và thông tin đăng nhập đã băm. Gắn persistent volume vào `/data` nếu nền tảng hỗ trợ.
 - Có thể đổi vị trí ROM bằng biến `ROM_FILE`.
 
-## Đăng nhập
+## Đăng nhập & Bảo mật
 
 Không còn mật khẩu mặc định. Trước khi chạy, đặt `ADMIN_PASSWORD` thành mật khẩu riêng dài tối thiểu 12 ký tự. Tài khoản mặc định là `admin`; có thể đổi tài khoản/mật khẩu trong dashboard. Sau lần đổi đầu tiên, thông tin băm được lưu trong `/data/security_config.json` và sẽ được ưu tiên hơn biến môi trường.
 
@@ -30,14 +37,13 @@ docker run -d --name nro -p 8080:8080 \
 ## Chạy và deploy
 
 - Dashboard: `http://localhost:8080`
-- Health check: `GET /health` trả `OK` và không chụp ảnh màn hình.
+- Health check: `GET /health` trả `OK` và không chụp ảnh màn hình; `GET /health/detailed` trả trạng thái emulator, bridge, Xvfb và RAM cgroup.
 - Trên Render hoặc Hugging Face Spaces, cấu hình `ADMIN_PASSWORD` và `SESSION_SECRET` trong secrets/environment variables. Với Hugging Face Spaces, đặt `PORT=7860`.
-- Nếu nền tảng có persistent disk, mount vào `/data` để giữ ROM và thông tin đăng nhập qua các lần deploy.
-- Có thể theo dõi `/health` bằng UptimeRobot. Health check chỉ xác nhận web process phản hồi; nó không đảm bảo game server từ xa đang hoạt động.
+- `supervisord.conf` chạy Gunicorn 1 worker với `--worker-class gthread --threads 24 --timeout 0` để giữ kết nối WebSocket ổn định.
 
 ## Vận hành
 
-- Supervisor quản lý Xvfb, emulator và Gunicorn.
-- Dashboard ngừng polling ảnh và trạng thái khi tab bị ẩn; polling tiếp tục khi tab hiện lại.
+- Supervisor quản lý `xvfb`, `emulator` (`start_emu.sh` + `bridge.jar`) và `web`.
+- Dashboard tự nhả toàn bộ phím đang giữ và ngừng polling/stream khi tab bị ẩn hoặc mất focus; tự kết nối lại khi tab hiện lại.
 - Upload JAR giới hạn tối đa 64 MB và xác thực file có cấu trúc ZIP/JAR.
-- Đăng nhập sai bị giới hạn 5 lần trong 5 phút theo địa chỉ kết nối mà Flask nhận được; ứng dụng không tin `X-Forwarded-For` trực tiếp.
+- Đăng nhập sai (kể cả qua `X-PIN` hay body JSON/form) bị giới hạn 5 lần trong 5 phút theo `remote_addr`; WebSocket `/ws/control` xác thực phiên, `Origin`/`Sec-Fetch-Site` và CSRF token trước khi nâng cấp kết nối.

@@ -23,9 +23,16 @@ from datetime import timedelta
 from flask import Flask, render_template, request, Response, jsonify, session, redirect, url_for
 from PIL import Image, ImageGrab
 
+try:
+    from flask_sock import Sock
+except ImportError:
+    Sock = None
+
 os.environ.setdefault("DISPLAY", ":1")
 SERVER_START_TIME = time.time()
 ROM_FILE = os.path.abspath(os.environ.get("ROM_FILE", "/data/roms/NRO.jar"))
+BRIDGE_HOST = "127.0.0.1"
+BRIDGE_PORT = 28888
 
 # Y offset for cropping out the MicroEmulator window menu bar
 MENU_BAR_OFFSET = 24
@@ -47,6 +54,8 @@ app.config['SESSION_COOKIE_HTTPONLY'] = True
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['SESSION_COOKIE_SECURE'] = os.environ.get("SESSION_COOKIE_SECURE", "0").lower() in ("1", "true", "yes")
 app.config['MAX_CONTENT_LENGTH'] = 64 * 1024 * 1024
+app.config['SOCK_SERVER_OPTIONS'] = {'max_message_size': 16384, 'ping_interval': 25}
+sock = Sock(app) if Sock is not None else None
 
 x11_lock = threading.RLock()
 restart_lock = threading.Lock()
@@ -217,10 +226,46 @@ def _trigger_launcher_start():
         return True
     return False
 
+def _click_game_point(x, y, also_return=False, also_space=False):
+    """Click a 240x360 canvas point via Bridge first, falling back to X11 on POSIX."""
+    cx = max(0, min(SCREEN_WIDTH - 1, int(round(x))))
+    cy = max(0, min(SCREEN_HEIGHT - 1, int(round(y))))
+    try:
+        res = bridge_call(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_click?x={cx}&y={cy}", timeout=1.5, retries=1)
+        if res and res.get("status") == "ok":
+            if also_return:
+                try:
+                    bridge_call(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_key?key=Return", timeout=1.0, retries=1)
+                except Exception:
+                    pass
+            if also_space:
+                try:
+                    bridge_call(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_key?key=space", timeout=1.0, retries=1)
+                except Exception:
+                    pass
+            invalidate_screenshot_cache()
+            return True
+    except Exception:
+        pass
+    if os.name == "posix":
+        with x11_lock:
+            wid = focus_game_window()
+            cmd = ["xdotool", "mousemove", str(cx), str(cy + MENU_BAR_OFFSET), "click", "1"]
+            if wid:
+                cmd = ["xdotool", "mousemove", "--window", wid, str(cx), str(cy + MENU_BAR_OFFSET), "click", "1"]
+            safe_run(cmd, timeout=2)
+            if also_return:
+                safe_run(["xdotool", "key", "Return"], timeout=1)
+            if also_space:
+                safe_run(["xdotool", "key", "space"], timeout=1)
+        invalidate_screenshot_cache()
+        return True
+    return False
+
 def _trigger_download_data_click():
     """Bấm nút 'Tải dữ liệu' tại (120, 234) ưu tiên qua Bridge, fallback X11."""
     try:
-        res = bridge_call("http://127.0.0.1:28888/api/game/input_click?x=120&y=234", timeout=1.5, retries=1)
+        res = bridge_call(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_click?x=120&y=234", timeout=1.5, retries=1)
         if res and res.get("status") == "ok":
             invalidate_screenshot_cache()
             return True
@@ -255,6 +300,8 @@ def is_emulator_running():
 
 def restart_emulator(clean_cache=False):
     with restart_lock:
+        _input_bridge_client.close()
+        _stream_bridge_client.close()
         if clean_cache:
             cleanup_corrupted_rms_cache()
         if os.name == "posix":
@@ -466,30 +513,22 @@ def _normalize_host(host_str, scheme=None):
             return h[:-3]
     return h
 
-@app.before_request
-def csrf_protect():
-    """Chống tấn công CSRF cross-origin đối với các request thay đổi trạng thái dùng cookie session."""
-    if request.method not in ("POST", "PUT", "DELETE", "PATCH"):
-        return None
-    sess_auth = is_session_authenticated()
-    if (request.headers.get("X-PIN") or request.headers.get("X-Auth-Token")) and not sess_auth:
-        return None
-
-    # Block modern cross-site browser requests via Fetch Metadata header
-    sec_fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+def _check_cross_origin_headers(req):
+    """Return an error string if Fetch Metadata or Origin/Referer fails same-origin verification."""
+    sec_fetch_site = (req.headers.get("Sec-Fetch-Site") or "").strip().lower()
     if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
-        return jsonify({"error": "Cross-origin request blocked (CSRF protection)."}), 403
+        return "Cross-origin request blocked (CSRF protection)."
 
-    origin = request.headers.get("Origin")
-    referer = request.headers.get("Referer")
+    origin = req.headers.get("Origin")
+    referer = req.headers.get("Referer")
 
     if origin or referer:
         allowed_hosts = set()
-        raw_host = (request.host or "").strip().lower()
+        raw_host = (req.host or "").strip().lower()
         if raw_host:
             allowed_hosts.add(raw_host)
             allowed_hosts.add(_normalize_host(raw_host))
-        fwd_host = request.headers.get("X-Forwarded-Host", "")
+        fwd_host = req.headers.get("X-Forwarded-Host", "")
         if fwd_host:
             for h in fwd_host.split(","):
                 hs = h.strip().lower()
@@ -499,16 +538,51 @@ def csrf_protect():
 
         if origin:
             if origin.strip().lower() == "null":
-                return jsonify({"error": "Cross-origin request blocked (CSRF protection)."}), 403
+                return "Cross-origin request blocked (CSRF protection)."
             parsed_origin = urllib.parse.urlparse(origin)
             origin_host = _normalize_host(parsed_origin.netloc, parsed_origin.scheme.lower())
             if not origin_host or origin_host not in allowed_hosts:
-                return jsonify({"error": "Cross-origin request blocked (CSRF protection)."}), 403
+                return "Cross-origin request blocked (CSRF protection)."
         elif referer:
             parsed_ref = urllib.parse.urlparse(referer)
             ref_host = _normalize_host(parsed_ref.netloc, parsed_ref.scheme.lower())
             if not ref_host or ref_host not in allowed_hosts:
-                return jsonify({"error": "Cross-origin request blocked (CSRF protection)."}), 403
+                return "Cross-origin request blocked (CSRF protection)."
+    return None
+
+def _validate_ws_request():
+    """Enforce session/X-PIN auth, Origin/Fetch-Metadata checks, and CSRF token before WS upgrade."""
+    sess_auth = is_session_authenticated()
+    if not sess_auth:
+        header_pin = request.headers.get("X-PIN") or request.headers.get("X-Auth-Token")
+        if not header_pin or not check_pin(request):
+            return jsonify({"error": "Unauthorized"}), 403
+
+    origin_err = _check_cross_origin_headers(request)
+    if origin_err:
+        return jsonify({"error": origin_err}), 403
+
+    if sess_auth:
+        provided_csrf = str(request.args.get("csrf") or "")
+        expected_csrf = str(session.get("csrf_token") or "")
+        if not provided_csrf or not expected_csrf or not hmac.compare_digest(provided_csrf, expected_csrf):
+            return jsonify({"error": "Invalid CSRF token."}), 403
+    return None
+
+@app.before_request
+def csrf_protect():
+    """Chống tấn công CSRF cross-origin đối với các request thay đổi trạng thái dùng cookie session."""
+    if request.path == "/ws/control":
+        return _validate_ws_request()
+    if request.method not in ("POST", "PUT", "DELETE", "PATCH"):
+        return None
+    sess_auth = is_session_authenticated()
+    if (request.headers.get("X-PIN") or request.headers.get("X-Auth-Token")) and not sess_auth:
+        return None
+
+    origin_err = _check_cross_origin_headers(request)
+    if origin_err:
+        return jsonify({"error": origin_err}), 403
 
     # Verify per-session X-CSRF-Token when sent on authenticated mutating requests
     if sess_auth:
@@ -524,8 +598,11 @@ def csrf_protect():
 
 @app.after_request
 def add_security_headers(response):
+    if request.path == "/ws/control":
+        return response
     if request.method in ("POST", "PUT", "DELETE", "PATCH") and request.path.startswith("/api/"):
         invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
     if request.path.startswith("/api/") and "Cache-Control" not in response.headers:
         response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -562,19 +639,8 @@ def check_pin(req):
     if is_session_authenticated():
         return True
     ip = get_client_ip(req)
-    header_pin = req.headers.get("X-PIN") or req.headers.get("X-Auth-Token")
-    if header_pin:
-        if is_ip_rate_limited(ip):
-            return False
-        user, _ = get_admin_credentials()
-        if verify_credentials(user, header_pin):
-            reset_failed_attempts(ip)
-            return True
-        record_failed_attempt(ip)
-        return False
-
-    pin = None
-    if req.is_json:
+    pin = req.headers.get("X-PIN") or req.headers.get("X-Auth-Token")
+    if not pin and req.is_json:
         data = req.get_json(silent=True)
         if isinstance(data, dict):
             pin = data.get("pin") or data.get("password")
@@ -585,7 +651,11 @@ def check_pin(req):
     if is_ip_rate_limited(ip):
         return False
     user, _ = get_admin_credentials()
-    return verify_credentials(user, pin)
+    if verify_credentials(user, pin):
+        reset_failed_attempts(ip)
+        return True
+    record_failed_attempt(ip)
+    return False
 
 def get_game_window():
     for search_cmd in [
@@ -801,6 +871,10 @@ def auth_login():
 
 @app.route('/api/auth/logout', methods=['POST', 'GET'])
 def auth_logout():
+    if request.method == 'GET':
+        sec_fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+            return jsonify({"error": "Cross-origin request blocked (CSRF protection)."}), 403
     session.clear()
     if request.method == 'GET':
         return redirect(url_for('index'))
@@ -886,9 +960,9 @@ def capture_game_screenshot_bytes(quality=55, fmt='jpeg'):
     def _encode(im, out_fmt, q):
         buf = io.BytesIO()
         if out_fmt == 'webp':
-            im.save(buf, format='WEBP', quality=q, method=4)
+            im.save(buf, format='WEBP', quality=q, method=0)
         else:
-            im.save(buf, format='JPEG', quality=q, optimize=True)
+            im.save(buf, format='JPEG', quality=q, optimize=False)
         return buf.getvalue()
 
     x11_rgb = None
@@ -1118,6 +1192,351 @@ def type_text_reliably(value, wid=None):
             cmd = ["xdotool", "type", "--window", wid, "--delay", "20", "--", value]
         run_input_command(cmd, timeout=8)
 
+class _BridgeKeepAliveClient:
+    """Thread-safe persistent HTTP/1.1 Keep-Alive client for GameBridgeAgent loopback."""
+    def __init__(self, host=BRIDGE_HOST, port=BRIDGE_PORT, timeout=1.5):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self._lock = threading.Lock()
+        self._conn = None
+
+    def close(self):
+        with self._lock:
+            if self._conn is not None:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
+                self._conn = None
+
+    def request(self, path, method="GET", body=None, timeout=None):
+        req_timeout = self.timeout if timeout is None else timeout
+        with self._lock:
+            last_err = None
+            for attempt in range(2):
+                conn = self._conn
+                try:
+                    if conn is None:
+                        conn = http.client.HTTPConnection(self.host, self.port, timeout=req_timeout)
+                        self._conn = conn
+                    else:
+                        conn.timeout = req_timeout
+                    conn.request(method, path, body=body, headers={
+                        "User-Agent": "NRO-Server",
+                        "Connection": "keep-alive",
+                    })
+                    resp = conn.getresponse()
+                    data = resp.read()
+                    hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                    if hdrs.get("connection", "").lower() == "close":
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+                        self._conn = None
+                    return resp.status, hdrs, data
+                except (http.client.HTTPException, OSError, TimeoutError) as err:
+                    last_err = err
+                    try:
+                        if conn is not None:
+                            conn.close()
+                    except Exception:
+                        pass
+                    self._conn = None
+                    if attempt == 0:
+                        continue
+            raise last_err
+
+_input_bridge_client = _BridgeKeepAliveClient(timeout=1.5)
+_stream_bridge_client = _BridgeKeepAliveClient(timeout=1.0)
+
+def _call_input_bridge_json(path, timeout=1.5):
+    try:
+        status, _, data = _input_bridge_client.request(path, timeout=timeout)
+        if status == 200 and data:
+            parsed = json.loads(data.decode("utf-8"))
+            return isinstance(parsed, dict) and parsed.get("status") == "ok"
+    except Exception:
+        pass
+    return False
+
+class _FrameSubscriber:
+    def __init__(self, fps=20, quality=62):
+        self.fps = max(0, min(25, int(fps)))
+        self.quality = max(35, min(85, int(quality)))
+        self.force_refresh = False
+
+class FrameBroadcaster:
+    """Single-producer adaptive frame capture hub for WebSocket and MJPEG subscribers."""
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._wake_event = threading.Event()
+        self._subscribers = set()
+        self._worker = None
+        self._stop_requested = False
+        self._seq = 0
+        self._latest_bytes = None
+        self._bridge_seq = -1
+        self._last_x11_digest = None
+        self._last_change_ts = 0.0
+        self._last_activity_ts = 0.0
+
+    def subscribe(self, fps=20, quality=62):
+        sub = _FrameSubscriber(fps=fps, quality=quality)
+        with self._cond:
+            self._subscribers.add(sub)
+            self._last_activity_ts = time.monotonic()
+            self._ensure_worker_locked()
+            self._wake_event.set()
+        return sub
+
+    def unsubscribe(self, sub):
+        with self._cond:
+            self._subscribers.discard(sub)
+            if not self._subscribers:
+                self._wake_event.set()
+                self._cond.notify_all()
+
+    def update_subscriber(self, sub, fps=None, quality=None, force_refresh=False):
+        with self._cond:
+            if fps is not None:
+                sub.fps = max(0, min(25, int(fps)))
+            if quality is not None:
+                sub.quality = max(35, min(85, int(quality)))
+            if force_refresh:
+                sub.force_refresh = True
+            self._last_activity_ts = time.monotonic()
+            self._wake_event.set()
+
+    def wake(self):
+        self._last_activity_ts = time.monotonic()
+        self._wake_event.set()
+
+    def get_latest(self):
+        with self._cond:
+            return self._seq, self._latest_bytes
+
+    def wait_for_frame(self, last_seq, timeout=0.5):
+        with self._cond:
+            if self._seq > last_seq:
+                return self._seq, self._latest_bytes
+            self._cond.wait(timeout=timeout)
+            return self._seq, self._latest_bytes
+
+    def stop(self, timeout=2.0):
+        worker = None
+        with self._cond:
+            self._stop_requested = True
+            worker = self._worker
+            self._wake_event.set()
+            self._cond.notify_all()
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
+            worker.join(timeout=timeout)
+        with self._cond:
+            self._stop_requested = False
+            if self._worker is not None and not self._worker.is_alive():
+                self._worker = None
+
+    def _ensure_worker_locked(self):
+        if self._worker is None or not self._worker.is_alive():
+            self._stop_requested = False
+            t = threading.Thread(target=self._worker_loop, name="NRO-Frame-Broadcaster", daemon=True)
+            self._worker = t
+            t.start()
+
+    def _capture_next_frame(self, quality, force=False):
+        # 1. Primary: GameBridgeAgent /api/game/frame with delta 304 support over Keep-Alive
+        try:
+            since = -1 if force else self._bridge_seq
+            status, hdrs, body = _stream_bridge_client.request(
+                f"/api/game/frame?q={quality}&since={since}",
+                timeout=1.0,
+            )
+            if status == 304:
+                return None, True
+            if status == 200 and body and len(body) > 200:
+                try:
+                    self._bridge_seq = int(hdrs.get("x-frame-seq", self._bridge_seq + 1))
+                except (ValueError, TypeError):
+                    self._bridge_seq += 1
+                return body, False
+        except Exception:
+            pass
+
+        # 2. Fallback: X11 screen grab on POSIX / FORCE_IMAGEGRAB
+        try:
+            raw_im = _x11_grab_frame()
+            if raw_im is not None:
+                try:
+                    rgb_im = raw_im.convert("RGB")
+                finally:
+                    raw_im.close()
+                try:
+                    if rgb_im.getextrema() != ((0, 0), (0, 0), (0, 0)):
+                        buf = io.BytesIO()
+                        rgb_im.save(buf, format="JPEG", quality=quality, optimize=False)
+                        data = buf.getvalue()
+                        digest = hashlib.blake2b(data, digest_size=8).digest()
+                        if not force and digest == self._last_x11_digest and self._latest_bytes is not None:
+                            return None, True
+                        self._last_x11_digest = digest
+                        return data, False
+                finally:
+                    rgb_im.close()
+        except Exception:
+            pass
+
+        # 3. Initial dark placeholder only when no frame has ever been produced
+        if self._latest_bytes is None:
+            buf = io.BytesIO()
+            blank = Image.new("RGB", (SCREEN_WIDTH, SCREEN_HEIGHT), color=(15, 20, 30))
+            try:
+                blank.save(buf, format="JPEG", quality=50, optimize=False)
+            finally:
+                blank.close()
+            return buf.getvalue(), False
+        return None, True
+
+    def _worker_loop(self):
+        while True:
+            with self._cond:
+                if self._stop_requested or not self._subscribers:
+                    self._worker = None
+                    return
+                active_fps = max((s.fps for s in self._subscribers if s.fps > 0), default=0)
+                has_force = any(s.force_refresh for s in self._subscribers)
+                max_q = max((s.quality for s in self._subscribers), default=62)
+                if has_force:
+                    for s in self._subscribers:
+                        s.force_refresh = False
+
+            if active_fps <= 0 and not has_force:
+                self._wake_event.wait(timeout=0.5)
+                self._wake_event.clear()
+                continue
+
+            frame_bytes, _unchanged = self._capture_next_frame(max_q, force=has_force)
+            now = time.monotonic()
+            if frame_bytes is not None:
+                with self._cond:
+                    self._seq += 1
+                    self._latest_bytes = frame_bytes
+                    self._last_change_ts = now
+                    self._cond.notify_all()
+
+            idle_elapsed = now - max(self._last_change_ts, self._last_activity_ts)
+            eff_fps = min(active_fps, 4) if (active_fps > 0 and idle_elapsed > 1.5) else max(active_fps, 4)
+            wait_sec = 1.0 / max(1, eff_fps)
+            self._wake_event.wait(timeout=wait_sec)
+            self._wake_event.clear()
+
+_frame_broadcaster = FrameBroadcaster()
+_ws_clients = collections.deque()
+_ws_clients_lock = threading.Lock()
+MAX_WS_CLIENTS = 4
+_mjpeg_clients = 0
+_mjpeg_clients_lock = threading.Lock()
+MAX_MJPEG_CLIENTS = 2
+
+def _normalize_allowed_key(raw_input):
+    raw_val = "space" if raw_input == " " else str(raw_input or "").strip()
+    key_to_send = KEY_MAP.get(raw_val.lower(), raw_val)
+    if not key_to_send or (key_to_send not in ALLOWED_KEYS and key_to_send not in KEY_MAP.values()):
+        return None, None
+    return raw_val, key_to_send
+
+def _parse_clamped_coords(data):
+    raw_x = float(data.get("x", 0))
+    raw_y = float(data.get("y", 0))
+    if not (math.isfinite(raw_x) and math.isfinite(raw_y)):
+        raise ValueError("Invalid coordinates")
+    x = max(0, min(SCREEN_WIDTH - 1, int(round(raw_x))))
+    y = max(0, min(SCREEN_HEIGHT - 1, int(round(raw_y))))
+    return x, y
+
+def dispatch_key_down(raw_val, key_to_send):
+    if _call_input_bridge_json(f"/api/game/input_key_down?key={urllib.parse.quote(raw_val)}"):
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "bridge"
+    if os.name == "posix":
+        with x11_lock:
+            focus_game_window()
+            run_input_command(["xdotool", "keydown", key_to_send], timeout=2)
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "x11"
+    raise RuntimeError("GameBridge chưa sẵn sàng để nhấn giữ phím.")
+
+def dispatch_key_up(raw_val, key_to_send):
+    if _call_input_bridge_json(f"/api/game/input_key_up?key={urllib.parse.quote(raw_val)}"):
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "bridge"
+    if os.name == "posix":
+        with x11_lock:
+            focus_game_window()
+            safe_run(["xdotool", "keyup", key_to_send], timeout=2)
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "x11"
+    return "noop"
+
+def dispatch_pointer_down(x, y):
+    if _call_input_bridge_json(f"/api/game/input_pointer_down?x={x}&y={y}"):
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "bridge"
+    if os.name == "posix":
+        with x11_lock:
+            focus_game_window()
+            run_input_command(["xdotool", "mousemove", str(x), str(y + MENU_BAR_OFFSET), "mousedown", "1"], timeout=2)
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "x11"
+    raise RuntimeError("GameBridge chưa sẵn sàng để chạm màn hình.")
+
+def dispatch_pointer_drag(x, y):
+    if _call_input_bridge_json(f"/api/game/input_pointer_drag?x={x}&y={y}"):
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "bridge"
+    if os.name == "posix":
+        with x11_lock:
+            focus_game_window()
+            run_input_command(["xdotool", "mousemove", str(x), str(y + MENU_BAR_OFFSET)], timeout=2)
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "x11"
+    raise RuntimeError("GameBridge chưa sẵn sàng để kéo cảm ứng.")
+
+def dispatch_pointer_up(x, y):
+    if _call_input_bridge_json(f"/api/game/input_pointer_up?x={x}&y={y}"):
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "bridge"
+    if os.name == "posix":
+        with x11_lock:
+            focus_game_window()
+            safe_run(["xdotool", "mousemove", str(x), str(y + MENU_BAR_OFFSET), "mouseup", "1"], timeout=2)
+        invalidate_screenshot_cache()
+        _frame_broadcaster.wake()
+        return "x11"
+    return "noop"
+
+def dispatch_release_all(keys=None):
+    _call_input_bridge_json("/api/game/input_release_all", timeout=1.0)
+    if os.name == "posix":
+        with x11_lock:
+            safe_run(["xdotool", "mouseup", "1"], timeout=1)
+            for k in (keys or []):
+                _, mapped = _normalize_allowed_key(k)
+                if mapped:
+                    safe_run(["xdotool", "keyup", mapped], timeout=1)
+    invalidate_screenshot_cache()
+    _frame_broadcaster.wake()
+
 @app.route('/api/input', methods=['POST'])
 def handle_input():
     if not check_pin(request):
@@ -1127,17 +1546,21 @@ def handle_input():
     action = data.get("action")
 
     try:
-        if action == "key":
-            raw_input = str(data.get("value", ""))
-            raw_val = "space" if raw_input == " " else raw_input.strip()
-            key_to_send = KEY_MAP.get(raw_val.lower(), raw_val)
+        if action in ("key", "key_down", "key_up"):
+            raw_val, key_to_send = _normalize_allowed_key(data.get("value", ""))
+            if not raw_val:
+                return jsonify({"error": f"Invalid key: {str(data.get('value', '')).strip()}"}), 400
 
-            if not key_to_send or (key_to_send not in ALLOWED_KEYS and key_to_send not in KEY_MAP.values()):
-                return jsonify({"error": f"Invalid key: {raw_val}"}), 400
+            if action == "key_down":
+                method = dispatch_key_down(raw_val, key_to_send)
+                return jsonify({"status": "ok", "method": method})
+            if action == "key_up":
+                method = dispatch_key_up(raw_val, key_to_send)
+                return jsonify({"status": "ok", "method": method})
 
             # 1. Primary: Dispatch key directly into JVM via GameBridgeAgent
             try:
-                url = f"http://127.0.0.1:28888/api/game/input_key?key={urllib.parse.quote(raw_val)}"
+                url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_key?key={urllib.parse.quote(raw_val)}"
                 res = bridge_call(url, timeout=1.5, retries=1)
                 if res and res.get("status") == "ok":
                     return jsonify({"status": "ok", "method": "bridge"})
@@ -1150,20 +1573,22 @@ def handle_input():
                 run_input_command(["xdotool", "key", key_to_send], timeout=2)
             return jsonify({"status": "ok", "method": "x11"})
 
-        elif action == "click":
+        elif action in ("click", "pointer_down", "pointer_drag", "pointer_up"):
             try:
-                raw_x = float(data.get("x", 0))
-                raw_y = float(data.get("y", 0))
-                if not (math.isfinite(raw_x) and math.isfinite(raw_y)):
-                    return jsonify({"error": "Invalid coordinates"}), 400
-                x = max(0, min(SCREEN_WIDTH - 1, int(round(raw_x))))
-                y = max(0, min(SCREEN_HEIGHT - 1, int(round(raw_y))))
+                x, y = _parse_clamped_coords(data)
             except (ValueError, TypeError, OverflowError):
                 return jsonify({"error": "Invalid coordinates"}), 400
 
+            if action == "pointer_down":
+                return jsonify({"status": "ok", "method": dispatch_pointer_down(x, y)})
+            if action == "pointer_drag":
+                return jsonify({"status": "ok", "method": dispatch_pointer_drag(x, y)})
+            if action == "pointer_up":
+                return jsonify({"status": "ok", "method": dispatch_pointer_up(x, y)})
+
             # 1. Primary: Dispatch pointer click directly into JVM via GameBridgeAgent (exact 240x360 canvas coordinates)
             try:
-                url = f"http://127.0.0.1:28888/api/game/input_click?x={x}&y={y}"
+                url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_click?x={x}&y={y}"
                 res = bridge_call(url, timeout=1.5, retries=1)
                 if res and res.get("status") == "ok":
                     return jsonify({"status": "ok", "method": "bridge"})
@@ -1175,6 +1600,11 @@ def handle_input():
                 focus_game_window()
                 run_input_command(["xdotool", "mousemove", str(x), str(y + MENU_BAR_OFFSET), "click", "1"], timeout=2)
             return jsonify({"status": "ok", "method": "x11"})
+
+        elif action == "release_all":
+            keys = data.get("keys") if isinstance(data.get("keys"), list) else None
+            dispatch_release_all(keys)
+            return jsonify({"status": "ok"})
 
         elif action == "text":
             value = str(data.get("value", ""))
@@ -1195,7 +1625,7 @@ def handle_input():
                     f"&field={urllib.parse.quote(field_hint)}"
                     f"&submit={urllib.parse.quote(submit)}"
                 )
-                url = f"http://127.0.0.1:28888/api/game/input_text?{query}"
+                url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/input_text?{query}"
                 res = bridge_call(url, timeout=2.0, retries=1)
                 if res and res.get("status") == "ok":
                     return jsonify({"status": "ok", "method": "bridge"})
@@ -1217,7 +1647,7 @@ def handle_input():
         elif action == "clear_text":
             # 1. Primary: Clear active TField directly inside JVM
             try:
-                res = bridge_call("http://127.0.0.1:28888/api/game/clear_text", timeout=1.5, retries=1)
+                res = bridge_call(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/clear_text", timeout=1.5, retries=1)
                 if res and res.get("status") == "ok":
                     return jsonify({"status": "ok", "method": "bridge"})
             except Exception:
@@ -1230,6 +1660,7 @@ def handle_input():
             return jsonify({"status": "ok", "method": "x11"})
 
         elif action == "anti_stuck":
+            dispatch_release_all()
             # 0. Nếu tiến trình game chưa bật, tự động khởi động lại ngay
             if not is_emulator_running():
                 try:
@@ -1240,7 +1671,7 @@ def handle_input():
 
             # 1. Xử lý chống kẹt bên trong JVM (auto-launch Launcher, dừng Xmap đang treo, đóng hộp thoại in-game nro.Q.bo)
             try:
-                bridge_call("http://127.0.0.1:28888/api/game/anti_stuck", timeout=1.5, retries=1)
+                bridge_call(f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/anti_stuck", timeout=1.5, retries=1)
             except Exception:
                 pass
 
@@ -1261,6 +1692,269 @@ def handle_input():
         return jsonify({"error": "Action timed out"}), 504
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+@app.route('/api/stream', methods=['GET'])
+def stream_mjpeg():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+
+    global _mjpeg_clients
+    with _mjpeg_clients_lock:
+        if _mjpeg_clients >= MAX_MJPEG_CLIENTS:
+            return jsonify({"error": "Quá nhiều luồng stream đang mở."}), 429
+        _mjpeg_clients += 1
+
+    try:
+        fps = max(1, min(25, int(request.args.get("fps", 12))))
+    except (ValueError, TypeError):
+        fps = 12
+    try:
+        q = max(35, min(85, int(request.args.get("q", 62))))
+    except (ValueError, TypeError):
+        q = 62
+
+    def _generate():
+        global _mjpeg_clients
+        sub = _frame_broadcaster.subscribe(fps=fps, quality=q)
+        last_seq = 0
+        try:
+            seq, initial_bytes = _frame_broadcaster.get_latest()
+            if initial_bytes:
+                last_seq = seq
+                yield (
+                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                    + str(len(initial_bytes)).encode("ascii")
+                    + b"\r\n\r\n"
+                    + initial_bytes
+                    + b"\r\n"
+                )
+            while True:
+                new_seq, frame_bytes = _frame_broadcaster.wait_for_frame(last_seq, timeout=1.0)
+                if new_seq > last_seq and frame_bytes:
+                    last_seq = new_seq
+                    yield (
+                        b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                        + str(len(frame_bytes)).encode("ascii")
+                        + b"\r\n\r\n"
+                        + frame_bytes
+                        + b"\r\n"
+                    )
+        finally:
+            _frame_broadcaster.unsubscribe(sub)
+            with _mjpeg_clients_lock:
+                _mjpeg_clients = max(0, _mjpeg_clients - 1)
+
+    return Response(
+        _generate(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+def _handle_ws_control(ws):
+    try:
+        init_fps = max(0, min(25, int(request.args.get("fps", 20))))
+    except (ValueError, TypeError):
+        init_fps = 20
+    try:
+        init_q = max(35, min(85, int(request.args.get("q", 62))))
+    except (ValueError, TypeError):
+        init_q = 62
+
+    stop_event = threading.Event()
+    send_lock = threading.Lock()
+    flow_cond = threading.Condition()
+    flow_state = {"in_flight": 0, "last_sent_at": 0.0, "force_send": False}
+    held_keys = set()
+    pointer_state = {"down": False}
+
+    with _ws_clients_lock:
+        while len(_ws_clients) >= MAX_WS_CLIENTS:
+            old_ws, old_stop, old_cond = _ws_clients.popleft()
+            old_stop.set()
+            with old_cond:
+                old_cond.notify_all()
+            try:
+                if getattr(old_ws, "connected", False):
+                    old_ws.close()
+            except Exception:
+                pass
+        entry = (ws, stop_event, flow_cond)
+        _ws_clients.append(entry)
+
+    sub = _frame_broadcaster.subscribe(fps=init_fps, quality=init_q)
+    if init_fps <= 0:
+        _frame_broadcaster.update_subscriber(sub, force_refresh=True)
+        flow_state["force_send"] = True
+
+    def _safe_send(payload):
+        with send_lock:
+            ws.send(payload)
+
+    def _sender_loop():
+        last_seq = 0
+        try:
+            seq0, init_bytes = _frame_broadcaster.get_latest()
+            if init_bytes and not stop_event.is_set():
+                _safe_send(init_bytes)
+                last_seq = seq0
+                with flow_cond:
+                    flow_state["in_flight"] = 1
+                    flow_state["last_sent_at"] = time.monotonic()
+
+            while not stop_event.is_set():
+                with flow_cond:
+                    while not stop_event.is_set():
+                        now_m = time.monotonic()
+                        if flow_state["in_flight"] < 2 or (now_m - flow_state["last_sent_at"] > 1.5):
+                            break
+                        flow_cond.wait(timeout=0.2)
+                    if stop_event.is_set():
+                        break
+                    want_force = flow_state["force_send"]
+                    flow_state["force_send"] = False
+
+                if sub.fps <= 0 and not want_force:
+                    with flow_cond:
+                        if not stop_event.is_set() and sub.fps <= 0 and not flow_state["force_send"]:
+                            flow_cond.wait(timeout=0.2)
+                    continue
+
+                new_seq, frame_bytes = _frame_broadcaster.wait_for_frame(last_seq, timeout=0.4)
+                if stop_event.is_set():
+                    break
+                if (new_seq > last_seq or want_force) and frame_bytes:
+                    _safe_send(frame_bytes)
+                    last_seq = max(last_seq, new_seq)
+                    with flow_cond:
+                        flow_state["in_flight"] = min(2, flow_state["in_flight"] + 1)
+                        flow_state["last_sent_at"] = time.monotonic()
+        except Exception:
+            stop_event.set()
+            with flow_cond:
+                flow_cond.notify_all()
+
+    sender_thread = threading.Thread(target=_sender_loop, name="NRO-WS-Sender", daemon=True)
+    sender_thread.start()
+
+    try:
+        while not stop_event.is_set():
+            try:
+                raw = ws.receive(timeout=1.0)
+            except Exception:
+                break
+            if raw is None:
+                continue
+            if isinstance(raw, bytes):
+                try:
+                    raw = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+            if not isinstance(raw, str) or len(raw) > 4096:
+                continue
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+
+            t = msg.get("t")
+            if t == "ack":
+                with flow_cond:
+                    flow_state["in_flight"] = max(0, flow_state["in_flight"] - 1)
+                    flow_cond.notify_all()
+            elif t == "cfg":
+                try:
+                    new_fps = int(msg.get("fps", sub.fps))
+                except (ValueError, TypeError):
+                    new_fps = sub.fps
+                try:
+                    new_q = int(msg.get("q", sub.quality))
+                except (ValueError, TypeError):
+                    new_q = sub.quality
+                _frame_broadcaster.update_subscriber(sub, fps=new_fps, quality=new_q)
+                with flow_cond:
+                    flow_cond.notify_all()
+            elif t == "refresh":
+                _frame_broadcaster.update_subscriber(sub, force_refresh=True)
+                with flow_cond:
+                    flow_state["force_send"] = True
+                    flow_cond.notify_all()
+            elif t == "ping":
+                try:
+                    _safe_send(json.dumps({"t": "pong", "ts": msg.get("ts")}))
+                except Exception:
+                    break
+            elif t in ("kd", "kh"):
+                raw_val, key_to_send = _normalize_allowed_key(msg.get("k", ""))
+                if raw_val:
+                    held_keys.add(raw_val)
+                    try:
+                        dispatch_key_down(raw_val, key_to_send)
+                    except Exception:
+                        pass
+            elif t == "ku":
+                raw_val, key_to_send = _normalize_allowed_key(msg.get("k", ""))
+                if raw_val:
+                    held_keys.discard(raw_val)
+                    try:
+                        dispatch_key_up(raw_val, key_to_send)
+                    except Exception:
+                        pass
+            elif t in ("pd", "pm", "pu"):
+                try:
+                    x, y = _parse_clamped_coords(msg)
+                except (ValueError, TypeError, OverflowError):
+                    continue
+                if t == "pd":
+                    pointer_state["down"] = True
+                    try:
+                        dispatch_pointer_down(x, y)
+                    except Exception:
+                        pass
+                elif t == "pm":
+                    pointer_state["down"] = True
+                    try:
+                        dispatch_pointer_drag(x, y)
+                    except Exception:
+                        pass
+                else:
+                    pointer_state["down"] = False
+                    try:
+                        dispatch_pointer_up(x, y)
+                    except Exception:
+                        pass
+            elif t == "ra":
+                keys_snapshot = list(held_keys)
+                held_keys.clear()
+                pointer_state["down"] = False
+                dispatch_release_all(keys_snapshot)
+    finally:
+        stop_event.set()
+        with flow_cond:
+            flow_cond.notify_all()
+        _frame_broadcaster.unsubscribe(sub)
+        sender_thread.join(timeout=1.0)
+        with _ws_clients_lock:
+            try:
+                _ws_clients.remove(entry)
+            except ValueError:
+                pass
+        if held_keys or pointer_state["down"]:
+            keys_snapshot = list(held_keys)
+            held_keys.clear()
+            pointer_state["down"] = False
+            try:
+                dispatch_release_all(keys_snapshot)
+            except Exception:
+                pass
+
+if sock is not None:
+    sock.route('/ws/control')(_handle_ws_control)
 
 def is_chat_box_open():
     """Kiểm tra xem hộp thoại Chat có đang mở trên màn hình game hay không."""
@@ -1691,9 +2385,7 @@ def dismiss_error_popup_if_any():
                     # 3a. Kiểm tra nút [ Có ] tại (80, 320) (trong hộp thoại 'Bạn sẽ mất tài khoản đang chơi...')
                     r_co, g_co, b_co = im.getpixel((80, 320))[:3]
                     if r_co > 180 and 100 < g_co < 185 and b_co < 90:
-                        with x11_lock:
-                            safe_run(["xdotool", "mousemove", "80", str(320 + MENU_BAR_OFFSET), "click", "1"], timeout=1)
-                            safe_run(["xdotool", "key", "Return"], timeout=1)
+                        _click_game_point(80, 320, also_return=True)
                         time.sleep(0.4)
                         return True
 
@@ -1702,27 +2394,19 @@ def dismiss_error_popup_if_any():
                     if not (r_ok > 180 and 100 < g_ok < 185 and b_ok < 90):
                         r_ok, g_ok, b_ok = im.getpixel((119, 320))[:3]
                     if r_ok > 180 and 100 < g_ok < 185 and b_ok < 90:
-                        with x11_lock:
-                            safe_run(["xdotool", "mousemove", "119", str(318 + MENU_BAR_OFFSET), "click", "1"], timeout=1)
-                            safe_run(["xdotool", "key", "Return"], timeout=1)
-                            safe_run(["xdotool", "key", "space"], timeout=1)
+                        _click_game_point(119, 318, also_return=True, also_space=True)
                         time.sleep(0.4)
                         return True
 
                     # 3c. Fallback nút OK ở giữa (120, 285)
-                    with x11_lock:
-                        safe_run(["xdotool", "mousemove", "120", str(285 + MENU_BAR_OFFSET), "click", "1"], timeout=1)
-                        safe_run(["xdotool", "key", "Return"], timeout=1)
+                    _click_game_point(120, 285, also_return=True)
                     time.sleep(0.3)
                     return True
 
                 # 4. Kiểm tra nút Đóng/OK màu cam tại (120, 255)
                 r, g, b = im.getpixel((120, 255))[:3]
                 if r > 180 and 100 < g < 185 and b < 100:
-                    with x11_lock:
-                        cmd = ["xdotool", "mousemove", "120", str(255 + MENU_BAR_OFFSET), "click", "1"]
-                        safe_run(cmd, timeout=1)
-                        safe_run(["xdotool", "key", "Return"], timeout=1)
+                    _click_game_point(120, 255, also_return=True)
                     time.sleep(0.3)
                     return True
 
@@ -1731,9 +2415,7 @@ def dismiss_error_popup_if_any():
                 if r_ct > 180 and 100 < g_ct < 185 and b_ct < 90 and not is_parchment:
                     st = get_bridge_status()
                     if not st or not st.get("in_game"):
-                        with x11_lock:
-                            safe_run(["xdotool", "mousemove", "120", str(144 + MENU_BAR_OFFSET), "click", "1"], timeout=1)
-                            safe_run(["xdotool", "key", "Return"], timeout=1)
+                        _click_game_point(120, 144, also_return=True)
                         time.sleep(0.5)
                         return True
             finally:
@@ -2081,15 +2763,7 @@ def auto_enter_game_worker(cancel_event=None):
             if layout == 5:
                 elapsed = round(time.time() - start_t, 1)
                 print(f"[AUTO_LOGIN] Phát hiện Menu 5 nút sau {elapsed}s. Tự động kích hoạt 'Chơi TK'...")
-                with x11_lock:
-                    wid = focus_game_window()
-                    cmd_click = ["xdotool", "mousemove", "120", str(144 + MENU_BAR_OFFSET), "click", "1"]
-                    if wid:
-                        cmd_click = ["xdotool", "mousemove", "--window", wid, "120", str(144 + MENU_BAR_OFFSET), "click", "1"]
-                    safe_run(cmd_click, timeout=2)
-                    time.sleep(0.12)
-                    safe_run(["xdotool", "key", "Return"], timeout=1)
-                    safe_run(["xdotool", "key", "space"], timeout=1)
+                _click_game_point(120, 144, also_return=True, also_space=True)
                 print("[AUTO_LOGIN] Đã kích hoạt 'Chơi TK' thành công!")
                 entered = True
                 break
@@ -2312,8 +2986,9 @@ def _send_telegram(bot_token, chat_id, text, image_bytes=None):
     try:
         if image_bytes:
             boundary = "----NROCloudBoundary" + secrets.token_hex(8)
+            caption = text if len(text) <= 1024 else text[:1021] + "..."
             body = bytearray()
-            for k, v in [("chat_id", cid), ("caption", text)]:
+            for k, v in [("chat_id", cid), ("caption", caption)]:
                 body += f"--{boundary}\r\n".encode("utf-8")
                 body += f'Content-Disposition: form-data; name="{k}"\r\n\r\n'.encode("utf-8")
                 body += f"{v}\r\n".encode("utf-8")
@@ -2411,10 +3086,15 @@ def dispatch_notification(text, include_screenshot=True, cfg_override=None):
 
     return results
 
+def _diff_new_skh_items(known_counts, raw_skh):
+    current_counts = collections.Counter(raw_skh)
+    diff = current_counts - known_counts
+    return list(diff.elements()), current_counts
+
 def notification_monitor_worker():
     """Luồng chạy ngầm 24/7 theo dõi đồ SKH mới rớt vào hành trang, đầy rương & mất kết nối."""
     last_char = None
-    known_skh = set()
+    known_skh_counts = collections.Counter()
     last_full_bag_alert_ts = 0.0
     last_disconnect_alert_ts = 0.0
     offline_since = None
@@ -2459,32 +3139,28 @@ def notification_monitor_worker():
 
             offline_since = None
             raw_skh = [str(x) for x in (st.get("skh_items") or [])]
-            current_skh = set(raw_skh)
 
             # Nếu mới vào game hoặc vừa đổi nhân vật, đồng bộ danh sách SKH sẵn có để không báo nhầm đồ cũ
             if char_name != last_char:
                 last_char = char_name
-                known_skh = set(current_skh)
+                known_skh_counts = collections.Counter(raw_skh)
                 continue
 
-            # 1. Phát hiện đồ SKH mới nhặt được
-            new_items = [item for item in raw_skh if item not in known_skh]
-            if new_items:
-                known_skh.update(current_skh)
-                if cfg.get("notify_skh", True):
-                    map_name = st.get("map_name") or f"Map {st.get('map_id', '?')}"
-                    zone = st.get("zone", "?")
-                    items_str = "\n".join(f"✨ {it}" for it in new_items)
-                    msg = (
-                        f"🎉 [NRO CLOUD - NHẶT ĐƯỢC ĐỒ SKH MỚI!]\n"
-                        f"👤 Nhân vật: {char_name}\n"
-                        f"📍 Vị trí: {map_name} (Khu {zone})\n"
-                        f"🎁 Vật phẩm SKH mới:\n{items_str}\n"
-                        f"🎒 Hành trang trống: {st.get('bag_free', '?')}/{st.get('bag_total', '?')} ô"
-                    )
-                    dispatch_notification(msg, include_screenshot=True, cfg_override=cfg)
-            else:
-                known_skh = set(current_skh)
+            # 1. Phát hiện đồ SKH mới nhặt được (hỗ trợ nhiều món trùng tên bằng Counter)
+            new_items, current_counts = _diff_new_skh_items(known_skh_counts, raw_skh)
+            known_skh_counts = current_counts
+            if new_items and cfg.get("notify_skh", True):
+                map_name = st.get("map_name") or f"Map {st.get('map_id', '?')}"
+                zone = st.get("zone", "?")
+                items_str = "\n".join(f"✨ {it}" for it in new_items)
+                msg = (
+                    f"🎉 [NRO CLOUD - NHẶT ĐƯỢC ĐỒ SKH MỚI!]\n"
+                    f"👤 Nhân vật: {char_name}\n"
+                    f"📍 Vị trí: {map_name} (Khu {zone})\n"
+                    f"🎁 Vật phẩm SKH mới:\n{items_str}\n"
+                    f"🎒 Hành trang trống: {st.get('bag_free', '?')}/{st.get('bag_total', '?')} ô"
+                )
+                dispatch_notification(msg, include_screenshot=True, cfg_override=cfg)
 
             # 2. Phát hiện đầy hành trang (cooldown 30 phút)
             bag_total = int(st.get("bag_total") or 0)

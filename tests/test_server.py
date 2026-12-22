@@ -50,7 +50,10 @@ def app_env(tmp_path, monkeypatch):
     srv.app.config["TESTING"] = True
     monkeypatch.setitem(srv.app.config, "SESSION_COOKIE_SECURE", False)
 
-    return srv, tmp_path
+    try:
+        yield srv, tmp_path
+    finally:
+        srv._frame_broadcaster.stop(timeout=2.0)
 
 
 # =====================================================================
@@ -1017,3 +1020,308 @@ def test_frame_bridge_fallback_and_launcher_download_detection(app_env):
     with patch.object(srv, "bridge_call", return_value={"status": "ok"}) as mock_bc:
         assert srv._trigger_download_data_click() is True
         assert "/api/game/input_click?x=120&y=234" in mock_bc.call_args[0][0]
+
+
+# =====================================================================
+# 7. STREAMING, HOLD INPUT, WEBSOCKET CSWSH & BUG FIX TESTS
+# =====================================================================
+
+def test_body_pin_rate_limiting_and_logout_csrf(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    client = srv.app.test_client()
+
+    for i in range(srv.MAX_FAILED_ATTEMPTS):
+        assert client.post("/api/input", json={"pin": f"bad-{i}", "action": "key", "value": "ok"}).status_code == 403
+    assert srv.is_ip_rate_limited("127.0.0.1") is True
+    # Even valid PIN is blocked while rate-limited
+    assert client.post("/api/input", json={"pin": "MySuperSecretPass123!", "action": "key", "value": "ok"}).status_code == 403
+
+    srv.reset_failed_attempts("127.0.0.1")
+    with patch.object(srv, "bridge_call", return_value={"status": "ok"}):
+        assert client.post("/api/input", json={"pin": "MySuperSecretPass123!", "action": "key", "value": "ok"}).status_code == 200
+
+    # Session login + GET /api/auth/logout CSRF protection
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"}).status_code == 200
+    assert client.get("/api/auth/logout", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.get("/api/auth/status").get_json()["authenticated"] is True
+
+    r_out = client.get("/api/auth/logout", headers={"Sec-Fetch-Site": "same-origin"})
+    assert r_out.status_code in (200, 302)
+    assert client.get("/api/auth/status").get_json()["authenticated"] is False
+
+
+def test_skh_counter_duplicate_detection_and_telegram_caption_truncation(app_env):
+    import collections
+    srv, _ = app_env
+
+    known = collections.Counter(["Áo vải SKH [Set Songoku] (Hành trang)"])
+    new_items, updated = srv._diff_new_skh_items(
+        known,
+        ["Áo vải SKH [Set Songoku] (Hành trang)", "Áo vải SKH [Set Songoku] (Hành trang)"],
+    )
+    assert new_items == ["Áo vải SKH [Set Songoku] (Hành trang)"]
+    assert updated["Áo vải SKH [Set Songoku] (Hành trang)"] == 2
+
+    # Dropping back down to 1 item yields zero new alerts
+    new_items2, updated2 = srv._diff_new_skh_items(updated, ["Áo vải SKH [Set Songoku] (Hành trang)"])
+    assert new_items2 == []
+    assert updated2["Áo vải SKH [Set Songoku] (Hành trang)"] == 1
+
+    # Telegram caption > 1024 chars is safely truncated
+    captured = {}
+    mock_resp = MagicMock()
+    mock_resp.status = 200
+    mock_resp.__enter__.return_value = mock_resp
+
+    def fake_urlopen(req, timeout=8.0):
+        captured["data"] = req.data
+        return mock_resp
+
+    long_text = "A" * 1500
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        ok, _ = srv._send_telegram("123:tok", "999", long_text, image_bytes=b"\xff\xd8\xff\xe0img")
+    assert ok is True
+    body_str = captured["data"].decode("utf-8", errors="replace")
+    assert ("A" * 1021 + "...") in body_str
+    assert ("A" * 1025) not in body_str
+
+
+def test_hold_input_actions_and_keepalive_bridge_client(app_env, monkeypatch):
+    import http.server
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    client = srv.app.test_client()
+    client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"})
+
+    # Spin up local HTTP/1.1 Keep-Alive stub server to verify socket reuse + reconnect on drop
+    req_count = 0
+    conn_ids = set()
+
+    class StubHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def do_GET(self):
+            nonlocal req_count
+            req_count += 1
+            conn_ids.add(id(self.connection))
+            if req_count == 3:
+                # Simulate dropped persistent socket once; client must reconnect cleanly
+                self.close_connection = True
+                self.connection.close()
+                return
+            payload = b'{"status":"ok"}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(payload)
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StubHandler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    ka_client = srv._BridgeKeepAliveClient(host="127.0.0.1", port=server.server_port, timeout=2.0)
+    try:
+        s1, _, b1 = ka_client.request("/api/game/input_key_down?key=right")
+        s2, _, b2 = ka_client.request("/api/game/input_key_up?key=right")
+        assert s1 == 200 and s2 == 200
+        assert len(conn_ids) == 1  # Both requests shared one Keep-Alive socket
+
+        # 3rd request drops socket once and retries seamlessly
+        s3, _, b3 = ka_client.request("/api/game/input_release_all")
+        assert s3 == 200 and b3 == b'{"status":"ok"}'
+    finally:
+        ka_client.close()
+        server.shutdown()
+        server.server_close()
+
+    # Validate /api/input hold actions & clamping
+    assert client.post("/api/input", json={"action": "key_down", "value": "SuperMetaKey"}).status_code == 400
+    assert client.post("/api/input", json={"action": "pointer_drag", "x": "NaN", "y": 5}).status_code == 400
+
+    with patch.object(srv, "_call_input_bridge_json", return_value=True) as mock_call:
+        assert client.post("/api/input", json={"action": "key_down", "value": "right"}).status_code == 200
+        assert "/api/game/input_key_down?key=right" in mock_call.call_args[0][0]
+        assert client.post("/api/input", json={"action": "key_up", "value": "right"}).status_code == 200
+        assert "/api/game/input_key_up?key=right" in mock_call.call_args[0][0]
+        assert client.post("/api/input", json={"action": "pointer_down", "x": 500, "y": -20}).status_code == 200
+        assert "/api/game/input_pointer_down?x=239&y=0" in mock_call.call_args[0][0]
+        assert client.post("/api/input", json={"action": "pointer_drag", "x": 120, "y": 240}).status_code == 200
+        assert "/api/game/input_pointer_drag?x=120&y=240" in mock_call.call_args[0][0]
+        assert client.post("/api/input", json={"action": "pointer_up", "x": 120, "y": 240}).status_code == 200
+        assert "/api/game/input_pointer_up?x=120&y=240" in mock_call.call_args[0][0]
+        assert client.post("/api/input", json={"action": "release_all", "keys": ["right"]}).status_code == 200
+        assert "/api/game/input_release_all" in mock_call.call_args[0][0]
+
+
+def test_frame_broadcaster_delta_wake_and_clean_stop(app_env):
+    srv, _ = app_env
+    fb = srv.FrameBroadcaster()
+
+    buf1 = io.BytesIO()
+    Image.new("RGB", (240, 360), color=(30, 100, 200)).save(buf1, format="JPEG", quality=62)
+    jpg1 = buf1.getvalue()
+
+    buf2 = io.BytesIO()
+    Image.new("RGB", (240, 360), color=(200, 60, 40)).save(buf2, format="JPEG", quality=62)
+    jpg2 = buf2.getvalue()
+
+    responses = iter([
+        (200, {"x-frame-seq": "1"}, jpg1),
+        (304, {"x-frame-seq": "1"}, b""),
+        (200, {"x-frame-seq": "2"}, jpg2),
+    ])
+
+    def fake_req(path, timeout=1.0):
+        try:
+            return next(responses)
+        except StopIteration:
+            return (304, {"x-frame-seq": "2"}, b"")
+
+    with patch.object(srv._stream_bridge_client, "request", side_effect=fake_req):
+        sub1 = fb.subscribe(fps=20, quality=62)
+        sub2 = fb.subscribe(fps=12, quality=62)
+        try:
+            seq1, data1 = fb.wait_for_frame(0, timeout=2.0)
+            assert seq1 >= 1 and data1 == jpg1
+
+            # Wake broadcaster so it picks up the next changed frame after 304
+            fb.wake()
+            deadline = time.time() + 2.0
+            seq2, data2 = seq1, data1
+            while time.time() < deadline and seq2 == seq1:
+                seq2, data2 = fb.wait_for_frame(seq1, timeout=0.3)
+            assert seq2 > seq1 and data2 == jpg2
+        finally:
+            fb.unsubscribe(sub1)
+            fb.unsubscribe(sub2)
+            fb.stop(timeout=2.0)
+    assert fb._worker is None
+
+
+def test_mjpeg_stream_auth_headers_and_frame_chunk(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    client = srv.app.test_client()
+
+    assert client.get("/api/stream").status_code == 403
+
+    client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"})
+    buf = io.BytesIO()
+    Image.new("RGB", (240, 360), color=(45, 180, 90)).save(buf, format="JPEG", quality=62)
+    sample_jpg = buf.getvalue()
+
+    with patch.object(srv._stream_bridge_client, "request", return_value=(200, {"x-frame-seq": "1"}, sample_jpg)):
+        resp = client.get("/api/stream?fps=10&q=60", buffered=False)
+        try:
+            assert resp.status_code == 200
+            assert "multipart/x-mixed-replace" in resp.mimetype
+            assert resp.headers.get("X-Accel-Buffering") == "no"
+            assert "no-store" in resp.headers.get("Cache-Control", "")
+            first_chunk = next(resp.response)
+            assert b"--frame\r\nContent-Type: image/jpeg" in first_chunk
+            assert sample_jpg in first_chunk
+        finally:
+            resp.close()
+            srv._frame_broadcaster.stop(timeout=2.0)
+
+
+def test_live_websocket_control_security_backpressure_and_release_on_disconnect(app_env, monkeypatch):
+    import http.cookiejar
+    import simple_websocket
+    from werkzeug.serving import make_server
+
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "LiveWsStrongPass123!")
+
+    buf = io.BytesIO()
+    Image.new("RGB", (240, 360), color=(15, 90, 210)).save(buf, format="JPEG", quality=62)
+    sample_jpg = buf.getvalue()
+
+    http_server = make_server("127.0.0.1", 0, srv.app, threaded=True)
+    port = http_server.server_port
+    server_thread = threading.Thread(target=http_server.serve_forever, daemon=True)
+    server_thread.start()
+
+    try:
+        base_http = f"http://127.0.0.1:{port}"
+        base_ws = f"ws://127.0.0.1:{port}"
+
+        # 1. Unauthenticated WS rejected before upgrade (HTTP 403)
+        with pytest.raises(Exception):
+            simple_websocket.Client.connect(f"{base_ws}/ws/control")
+
+        # 2. Authenticate via HTTP to acquire session cookie & CSRF token
+        jar = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        login_req = urllib.request.Request(
+            f"{base_http}/api/auth/login",
+            data=json.dumps({"username": "admin", "password": "LiveWsStrongPass123!"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with opener.open(login_req, timeout=3) as resp:
+            assert resp.status == 200
+        with opener.open(f"{base_http}/api/auth/status", timeout=3) as resp:
+            csrf_tok = json.loads(resp.read().decode("utf-8"))["csrf_token"]
+        cookie_hdr = "; ".join(f"{c.name}={c.value}" for c in jar)
+
+        # 3. Cross-origin WS rejected (CSWSH) even with valid CSRF token
+        with pytest.raises(Exception):
+            simple_websocket.Client.connect(
+                f"{base_ws}/ws/control?csrf={csrf_tok}",
+                headers={"Cookie": cookie_hdr, "Origin": "https://evil.attacker.example"},
+            )
+
+        # 4. Missing/invalid CSRF token rejected (even with matching same-origin Host)
+        with pytest.raises(Exception):
+            simple_websocket.Client.connect(
+                f"{base_ws}/ws/control?csrf=wrongtoken",
+                headers={"Cookie": cookie_hdr, "Origin": "http://127.0.0.1"},
+            )
+
+        # 5. Valid authenticated WS receives binary frame, responds to ping, dispatches hold controls, and releases on disconnect
+        released_calls = []
+        with patch.object(srv._stream_bridge_client, "request", return_value=(200, {"x-frame-seq": "1"}, sample_jpg)), \
+             patch.object(srv, "dispatch_key_down", return_value="bridge") as mock_kd, \
+             patch.object(srv, "dispatch_pointer_drag", return_value="bridge") as mock_pm, \
+             patch.object(srv, "dispatch_release_all", side_effect=lambda keys=None: released_calls.append(list(keys or []))):
+            ws = simple_websocket.Client.connect(
+                f"{base_ws}/ws/control?csrf={csrf_tok}&fps=15&q=62",
+                headers={"Cookie": cookie_hdr, "Origin": "http://127.0.0.1"},
+            )
+            try:
+                frame = ws.receive(timeout=3.0)
+                assert isinstance(frame, bytes) and frame == sample_jpg
+                ws.send(json.dumps({"t": "ack"}))
+                ws.send(json.dumps({"t": "ping", "ts": 123456}))
+
+                pong_raw = None
+                for _ in range(5):
+                    msg = ws.receive(timeout=2.0)
+                    if isinstance(msg, str):
+                        pong_raw = msg
+                        break
+                    ws.send(json.dumps({"t": "ack"}))
+                assert pong_raw is not None
+                assert json.loads(pong_raw) == {"t": "pong", "ts": 123456}
+
+                ws.send(json.dumps({"t": "kd", "k": "right"}))
+                ws.send(json.dumps({"t": "pm", "x": 150, "y": 200}))
+                time.sleep(0.15)
+                mock_kd.assert_called_with("right", "Right")
+                mock_pm.assert_called_with(150, 200)
+            finally:
+                ws.close()
+
+            # Wait briefly for server finally block to release held keys after disconnect
+            deadline = time.time() + 2.0
+            while time.time() < deadline and not released_calls:
+                time.sleep(0.05)
+            assert released_calls and "right" in released_calls[-1]
+    finally:
+        srv._frame_broadcaster.stop(timeout=2.0)
+        http_server.shutdown()
+        http_server.server_close()

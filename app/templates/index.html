@@ -45,7 +45,7 @@
             overflow: hidden;
             border: 1px solid rgba(6, 182, 212, 0.4);
             box-shadow: 0 0 25px -5px rgba(6, 182, 212, 0.35), 0 20px 40px rgba(0, 0, 0, 0.9);
-            touch-action: manipulation;
+            touch-action: none;
         }
         @media (min-width: 640px) {
             .screen-wrapper {
@@ -53,13 +53,13 @@
                 height: 432px;
             }
         }
-        #screen-img {
+        #screen-canvas {
             width: 100%;
             height: 100%;
             display: block;
             image-rendering: pixelated;
             cursor: crosshair;
-            touch-action: manipulation;
+            touch-action: none;
         }
 
         .cyber-card {
@@ -224,9 +224,9 @@
 
                 <!-- Stream Mode -->
                 <select id="select-fps" class="bg-slate-900 border border-white/10 hover:border-cyan-500/30 rounded-lg text-xs px-2 py-1 text-slate-300 focus:outline-none font-mono">
-                    <option value="350">0.35s (Cực nhanh)</option>
-                    <option value="700" selected>0.7s (Nhanh)</option>
-                    <option value="1500">1.5s (Tiết kiệm)</option>
+                    <option value="ws:20" selected>20 FPS (Live • Siêu mượt)</option>
+                    <option value="ws:12">12 FPS (Live • Mượt)</option>
+                    <option value="ws:5">5 FPS (Live • Tiết kiệm)</option>
                     <option value="0">Tạm dừng (Eco)</option>
                 </select>
 
@@ -254,7 +254,7 @@
         <!-- Default Credentials Alert Banner -->
         <div id="default-pin-warning" class="hidden w-full max-w-xl mb-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs flex items-center justify-between gap-3 shadow-lg backdrop-blur">
             <div class="flex items-center gap-2">
-                <span class="text-base flex-shrink-0">⚠️</span>
+                <i class="fa-solid fa-triangle-exclamation text-amber-400 text-sm flex-shrink-0"></i>
                 <span><strong>Cần cấu hình đăng nhập:</strong> Hãy đặt <code class="font-mono text-amber-200">ADMIN_PASSWORD</code> dài ít nhất 12 ký tự trong biến môi trường rồi khởi động lại dịch vụ.</span>
             </div>
             <button id="btn-banner-change-pin" class="px-2.5 py-1.5 rounded-lg bg-amber-500/30 hover:bg-amber-500/40 text-amber-100 font-bold text-[11px] whitespace-nowrap border border-amber-500/40 transition active:scale-95">
@@ -276,8 +276,13 @@
             <div class="flex flex-col items-center gap-2.5">
                 <!-- Screen Frame -->
                 <div class="screen-wrapper" id="screen-container">
-                    <img id="screen-img" src="" alt="DragonBoy Canvas" draggable="false">
-                    
+                    <canvas id="screen-canvas" width="240" height="360" aria-label="DragonBoy Canvas"></canvas>
+
+                    <!-- Live Stream HUD -->
+                    <div id="stream-hud" class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-slate-950/75 border border-cyan-500/30 text-[9px] font-mono font-bold text-cyan-300 pointer-events-none backdrop-blur-sm">
+                        CONNECTING
+                    </div>
+
                     <!-- Loading / Disconnected Overlay -->
                     <div id="screen-overlay" class="absolute inset-0 bg-slate-950/85 backdrop-blur flex flex-col items-center justify-center text-slate-400 gap-2 transition-opacity duration-300">
                         <div class="w-5 h-5 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin"></div>
@@ -396,8 +401,8 @@
                                 <option value="9">Vũ trụ 9</option>
                                 <option value="10">Vũ trụ 10</option>
                                 <option value="11">Vũ trụ 11</option>
-                                <option value="12">Vũ trụ 12</option>
-                                <option value="13">Võ Đài Liên Vũ Trụ</option>
+                                <option value="12">Võ đài liên vũ trụ</option>
+                                <option value="13">Universe 1</option>
                             </select>
                         </div>
 
@@ -944,12 +949,28 @@
     <script>
         (function() {
             // State & Polling Lifecycle
-            const validIntervals = [350, 700, 1500, 0];
-            let savedInterval = 700;
+            const validModes = ['ws:20', 'ws:12', 'ws:5', '0'];
+            const legacyModeMap = { '350': 'ws:20', '700': 'ws:12', '1500': 'ws:5', '0': '0' };
+            let savedMode = 'ws:20';
             try {
-                const rawInterval = parseInt(localStorage.getItem('nro_interval') || '700', 10);
-                if (validIntervals.includes(rawInterval)) savedInterval = rawInterval;
+                const rawMode = localStorage.getItem('nro_stream_mode') || localStorage.getItem('nro_interval') || 'ws:20';
+                if (validModes.includes(rawMode)) savedMode = rawMode;
+                else if (legacyModeMap[rawMode]) savedMode = legacyModeMap[rawMode];
             } catch (e) {}
+
+            function modeToTargetFps(mode) {
+                if (mode === 'ws:20') return 20;
+                if (mode === 'ws:12') return 12;
+                if (mode === 'ws:5') return 5;
+                return 0;
+            }
+
+            function modeToHttpPollMs(mode) {
+                if (mode === 'ws:20') return 200;
+                if (mode === 'ws:12') return 350;
+                if (mode === 'ws:5') return 700;
+                return 0;
+            }
 
             let csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
@@ -967,12 +988,12 @@
                 : 'image/jpeg,*/*';
 
             const state = {
-                fpsInterval: savedInterval,
+                streamMode: savedMode,
+                fpsInterval: modeToHttpPollMs(savedMode),
                 timer: null,
                 isFetching: false,
                 pendingRefresh: false,
                 screenshotController: null,
-                currentObjectUrl: null,
                 failCount: 0,
                 statusTimer: null,
                 isFetchingStatus: false,
@@ -985,12 +1006,30 @@
                 activeToastRemoveTimer: null,
                 rmsAutoPopulated: false,
                 redirecting: false,
-                checkingSession: false
+                checkingSession: false,
+                ws: null,
+                wsConnected: false,
+                wsConsecFails: 0,
+                wsFallbackOnly: (typeof WebSocket === 'undefined'),
+                wsReconnectTimer: null,
+                wsFallbackRetryTimer: null,
+                wsPingTimer: null,
+                wsHudTimer: null,
+                wsClosedIntentionally: false,
+                wsRttMs: null,
+                wsFrameCount: 0,
+                wsLastFps: 0,
+                pendingWsBlob: null,
+                isRenderingWsFrame: false,
+                canvasPointerDown: false,
+                httpDragPending: false
             };
 
             // Core DOM Elements
             const fpsSelect = document.getElementById('select-fps');
-            const screenImg = document.getElementById('screen-img');
+            const screenCanvas = document.getElementById('screen-canvas');
+            const screenCtx = screenCanvas ? screenCanvas.getContext('2d', { alpha: false }) : null;
+            const streamHud = document.getElementById('stream-hud');
             const screenWrapper = document.getElementById('screen-container');
             const screenOverlay = document.getElementById('screen-overlay');
             const overlayText = document.getElementById('overlay-text');
@@ -1000,6 +1039,48 @@
             const txtStatus = document.getElementById('txt-status');
             const serverAlert = document.getElementById('server-alert');
             const serverAlertText = document.getElementById('server-alert-text');
+
+            const activePointerKeys = new Map();
+            const activeKeyboardKeys = new Map();
+            let holdHeartbeatTimer = null;
+
+            function updateStreamHud(text, tone = 'cyan') {
+                if (!streamHud) return;
+                streamHud.textContent = text;
+                const toneCls =
+                    tone === 'emerald' ? 'border-emerald-500/40 text-emerald-300' :
+                    tone === 'amber' ? 'border-amber-500/40 text-amber-300' :
+                    tone === 'slate' ? 'border-white/15 text-slate-400' :
+                    'border-cyan-500/30 text-cyan-300';
+                streamHud.className = `absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-slate-950/75 border text-[9px] font-mono font-bold pointer-events-none backdrop-blur-sm ${toneCls}`;
+            }
+
+            async function renderBlobToCanvas(blob) {
+                if (!screenCtx || !blob || blob.size === 0) return;
+                if (typeof createImageBitmap === 'function') {
+                    const bitmap = await createImageBitmap(blob);
+                    try {
+                        screenCtx.drawImage(bitmap, 0, 0, 240, 360);
+                    } finally {
+                        if (typeof bitmap.close === 'function') bitmap.close();
+                    }
+                    return;
+                }
+                const objUrl = URL.createObjectURL(blob);
+                try {
+                    await new Promise((resolve, reject) => {
+                        const img = new Image();
+                        img.onload = () => {
+                            screenCtx.drawImage(img, 0, 0, 240, 360);
+                            resolve();
+                        };
+                        img.onerror = () => reject(new Error('Image decode failed'));
+                        img.src = objUrl;
+                    });
+                } finally {
+                    URL.revokeObjectURL(objUrl);
+                }
+            }
 
             // Notification Toast Helper (replaces previous toast cleanly to avoid stacking overlap)
             function showToast(message, color = 'emerald') {
@@ -1028,7 +1109,35 @@
                 }, 2800);
             }
 
+            function closeControlSocket() {
+                state.wsClosedIntentionally = true;
+                if (state.wsReconnectTimer) {
+                    clearTimeout(state.wsReconnectTimer);
+                    state.wsReconnectTimer = null;
+                }
+                if (state.wsFallbackRetryTimer) {
+                    clearTimeout(state.wsFallbackRetryTimer);
+                    state.wsFallbackRetryTimer = null;
+                }
+                if (state.wsPingTimer) {
+                    clearInterval(state.wsPingTimer);
+                    state.wsPingTimer = null;
+                }
+                if (state.wsHudTimer) {
+                    clearInterval(state.wsHudTimer);
+                    state.wsHudTimer = null;
+                }
+                state.wsConnected = false;
+                state.pendingWsBlob = null;
+                if (state.ws) {
+                    const sock = state.ws;
+                    state.ws = null;
+                    try { sock.close(); } catch (e) {}
+                }
+            }
+
             function stopAllPolling() {
+                closeControlSocket();
                 if (state.timer) {
                     clearTimeout(state.timer);
                     state.timer = null;
@@ -1203,33 +1312,207 @@
                 }
             }
 
-            // Initialize FPS Control
+            // Initialize FPS / Stream Mode Control
             if (fpsSelect) {
-                fpsSelect.value = state.fpsInterval.toString();
+                fpsSelect.value = state.streamMode;
                 fpsSelect.addEventListener('change', (e) => {
-                    const parsed = parseInt(e.target.value, 10);
-                    state.fpsInterval = validIntervals.includes(parsed) ? parsed : 700;
-                    try { localStorage.setItem('nro_interval', state.fpsInterval.toString()); } catch (err) {}
-                    if (state.fpsInterval === 0) {
+                    const val = e.target.value;
+                    state.streamMode = validModes.includes(val) ? val : 'ws:20';
+                    state.fpsInterval = modeToHttpPollMs(state.streamMode);
+                    try {
+                        localStorage.setItem('nro_stream_mode', state.streamMode);
+                        localStorage.setItem('nro_interval', state.fpsInterval.toString());
+                    } catch (err) {}
+
+                    const targetFps = modeToTargetFps(state.streamMode);
+                    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                        wsSendJson({ t: 'cfg', fps: targetFps, q: 62 });
+                        if (targetFps === 0) {
+                            updateStreamHud('ECO', 'slate');
+                        } else {
+                            updateStreamHud(`LIVE • ${targetFps} FPS`, 'emerald');
+                        }
+                    } else if (state.fpsInterval === 0) {
                         if (state.timer) {
                             clearTimeout(state.timer);
                             state.timer = null;
                         }
+                        updateStreamHud('ECO', 'slate');
                     } else {
-                        restartTimer();
+                        if (!state.wsFallbackOnly) {
+                            connectControlSocket();
+                        } else {
+                            restartTimer();
+                        }
+                    }
+                });
+            }
+
+            function wsSendJson(obj) {
+                if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                    try {
+                        state.ws.send(JSON.stringify(obj));
+                        return true;
+                    } catch (e) {}
+                }
+                return false;
+            }
+
+            async function drainWsRenderQueue() {
+                if (state.isRenderingWsFrame || !state.pendingWsBlob) return;
+                state.isRenderingWsFrame = true;
+                try {
+                    while (state.pendingWsBlob && !state.redirecting) {
+                        const blob = state.pendingWsBlob;
+                        state.pendingWsBlob = null;
+                        try {
+                            await renderBlobToCanvas(blob);
+                            if (screenOverlay) screenOverlay.classList.add('opacity-0', 'pointer-events-none');
+                            state.failCount = 0;
+                            state.wsFrameCount++;
+                        } catch (err) {}
+                        wsSendJson({ t: 'ack' });
+                    }
+                } finally {
+                    state.isRenderingWsFrame = false;
+                }
+            }
+
+            function refreshWsHudText() {
+                if (!state.wsConnected) return;
+                const targetFps = modeToTargetFps(state.streamMode);
+                if (targetFps <= 0) {
+                    updateStreamHud('ECO', 'slate');
+                    return;
+                }
+                const fpsLabel = state.wsLastFps > 0 ? `${state.wsLastFps}` : `${targetFps}`;
+                const rttPart = state.wsRttMs !== null ? ` • ${state.wsRttMs}ms` : '';
+                updateStreamHud(`LIVE • ${fpsLabel} FPS${rttPart}`, 'emerald');
+            }
+
+            function connectControlSocket() {
+                if (state.redirecting || document.hidden || state.wsFallbackOnly || typeof WebSocket === 'undefined') {
+                    return;
+                }
+                closeControlSocket();
+                state.wsClosedIntentionally = false;
+                state.wsFrameCount = 0;
+                state.wsLastFps = 0;
+
+                const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+                const targetFps = modeToTargetFps(state.streamMode);
+                const wsUrl = `${proto}//${window.location.host}/ws/control?csrf=${encodeURIComponent(csrfToken)}&fps=${targetFps}&q=62`;
+
+                let ws;
+                try {
+                    ws = new WebSocket(wsUrl);
+                } catch (e) {
+                    state.wsFallbackOnly = true;
+                    updateStreamHud('HTTP • Fallback', 'amber');
+                    restartTimer({ single: state.fpsInterval === 0 });
+                    return;
+                }
+
+                let wsOpened = false;
+                ws.binaryType = 'blob';
+                state.ws = ws;
+
+                ws.addEventListener('open', () => {
+                    if (state.ws !== ws) return;
+                    wsOpened = true;
+                    state.wsConnected = true;
+                    state.wsConsecFails = 0;
+                    if (state.timer) {
+                        clearTimeout(state.timer);
+                        state.timer = null;
+                    }
+                    wsSendJson({ t: 'ping', ts: Date.now() });
+                    refreshWsHudText();
+                    state.wsPingTimer = setInterval(() => {
+                        wsSendJson({ t: 'ping', ts: Date.now() });
+                    }, 5000);
+                    state.wsHudTimer = setInterval(() => {
+                        state.wsLastFps = state.wsFrameCount;
+                        state.wsFrameCount = 0;
+                        refreshWsHudText();
+                    }, 1000);
+                });
+
+                ws.addEventListener('message', (event) => {
+                    if (state.ws !== ws || state.redirecting) return;
+                    if (typeof event.data === 'string') {
+                        try {
+                            const msg = JSON.parse(event.data);
+                            if (msg && msg.t === 'pong' && typeof msg.ts === 'number') {
+                                state.wsRttMs = Math.max(1, Date.now() - msg.ts);
+                                refreshWsHudText();
+                            }
+                        } catch (e) {}
+                        return;
+                    }
+                    const blob = event.data instanceof Blob
+                        ? event.data
+                        : new Blob([event.data], { type: 'image/jpeg' });
+                    state.pendingWsBlob = blob;
+                    drainWsRenderQueue();
+                });
+
+                ws.addEventListener('close', (ev) => {
+                    if (state.ws !== ws) return;
+                    if (state.wsPingTimer) { clearInterval(state.wsPingTimer); state.wsPingTimer = null; }
+                    if (state.wsHudTimer) { clearInterval(state.wsHudTimer); state.wsHudTimer = null; }
+                    state.wsConnected = false;
+                    state.ws = null;
+
+                    if (ev && (ev.code === 4401 || ev.code === 4403)) {
+                        verifySessionAndMaybeRedirect();
+                        return;
+                    }
+                    if (state.redirecting || document.hidden || state.wsClosedIntentionally) {
+                        return;
+                    }
+
+                    if (!wsOpened) {
+                        state.wsConsecFails++;
+                        if (state.wsConsecFails >= 2) {
+                            state.wsFallbackOnly = true;
+                            updateStreamHud('HTTP • Fallback', 'amber');
+                            restartTimer({ single: state.fpsInterval === 0 });
+                            state.wsFallbackRetryTimer = setTimeout(() => {
+                                state.wsFallbackOnly = false;
+                                state.wsConsecFails = 0;
+                                if (!document.hidden && !state.redirecting) {
+                                    connectControlSocket();
+                                }
+                            }, 30000);
+                            return;
+                        }
+                    }
+
+                    updateStreamHud('RECONNECTING', 'amber');
+                    const backoff = Math.min(5000, 400 * Math.pow(2, Math.min(state.wsConsecFails, 4)));
+                    state.wsReconnectTimer = setTimeout(() => {
+                        connectControlSocket();
+                    }, backoff);
+                    if (state.fpsInterval > 0 && !state.isFetching) {
+                        fetchScreenshot({ single: true });
                     }
                 });
             }
 
             function scheduleNextScreenshot(delayMs) {
-                if (state.redirecting || document.hidden || state.fpsInterval <= 0) return;
+                if (state.redirecting || document.hidden || state.fpsInterval <= 0 || state.wsConnected) return;
                 if (state.timer) clearTimeout(state.timer);
                 state.timer = setTimeout(() => fetchScreenshot(), delayMs);
             }
 
-            // Request one immediate frame after a user action without piling up concurrent requests
-            function requestActionScreenshot(delayMs = 80) {
+            // Request one immediate frame after a user action when running in HTTP fallback mode
+            function requestActionScreenshot(delayMs = 60) {
                 if (state.redirecting || document.hidden) return;
+                if (state.wsConnected) {
+                    wsSendJson({ t: 'refresh' });
+                    return;
+                }
                 if (state.isFetching) {
                     state.pendingRefresh = true;
                     return;
@@ -1242,19 +1525,11 @@
                 state.timer = setTimeout(() => fetchScreenshot({ single }), delayMs);
             }
 
-            function decodeObjectUrl(url) {
-                return new Promise((resolve, reject) => {
-                    const preloader = new Image();
-                    preloader.onload = () => resolve();
-                    preloader.onerror = () => reject(new Error('Image decode failed'));
-                    preloader.src = url;
-                });
-            }
-
-            // Deduplicated, WebP-aware, leak-free Blob Screenshot Fetcher with exponential backoff
+            // Deduplicated, WebP-aware, Canvas-rendered HTTP Screenshot Fetcher (fallback when WS unavailable)
             async function fetchScreenshot(opts = {}) {
                 const single = Boolean(opts && opts.single);
                 if (state.redirecting || document.hidden) return;
+                if (state.wsConnected && !single) return;
                 if (state.isFetching) {
                     state.pendingRefresh = true;
                     return;
@@ -1303,26 +1578,16 @@
                         return;
                     }
 
-                    const nextUrl = URL.createObjectURL(blob);
-                    try {
-                        await decodeObjectUrl(nextUrl);
-                    } catch (decodeErr) {
-                        URL.revokeObjectURL(nextUrl);
-                        throw decodeErr;
-                    }
-
+                    await renderBlobToCanvas(blob);
                     if ((controller && controller.signal.aborted) || state.redirecting) {
-                        URL.revokeObjectURL(nextUrl);
                         wasAbortedByHide = true;
                         return;
                     }
 
-                    const prevUrl = state.currentObjectUrl;
-                    state.currentObjectUrl = nextUrl;
-                    if (screenImg) screenImg.src = nextUrl;
-                    if (prevUrl) URL.revokeObjectURL(prevUrl);
-
                     if (screenOverlay) screenOverlay.classList.add('opacity-0', 'pointer-events-none');
+                    if (state.wsFallbackOnly && state.fpsInterval > 0) {
+                        updateStreamHud('HTTP • Fallback', 'amber');
+                    }
                     state.failCount = 0;
                     fetchedOk = true;
                 } catch (err) {
@@ -1342,7 +1607,7 @@
                     }
                     state.isFetching = false;
 
-                    if (!state.redirecting && !document.hidden && !wasAbortedByHide) {
+                    if (!state.redirecting && !document.hidden && !wasAbortedByHide && !state.wsConnected) {
                         const isPaused = state.fpsInterval <= 0;
                         if (state.pendingRefresh) {
                             state.pendingRefresh = false;
@@ -1665,6 +1930,20 @@
                             state.rmsAutoPopulated = true;
                         }
 
+                        // Sync live server dropdown labels from active JVM nro.ak list when available
+                        if (data.game && Array.isArray(data.game.servers) && data.game.servers.length > 0) {
+                            const serverEl = document.getElementById('login-server');
+                            if (serverEl) {
+                                data.game.servers.forEach(sv => {
+                                    if (!sv || !sv.num || sv.num < 1 || sv.num > 13 || !sv.name) return;
+                                    const opt = serverEl.querySelector(`option[value="${sv.num}"]`);
+                                    if (opt && opt.textContent !== sv.name) {
+                                        opt.textContent = sv.name;
+                                    }
+                                });
+                            }
+                        }
+
                         updateGameTelemetry(data.game || null);
                     } else if (!res.aborted) {
                         state.statusFailCount++;
@@ -1683,7 +1962,7 @@
                 }
             }
 
-            // Fast API Input Sender (Immediate response)
+            // Fast API Input Sender & Hold-to-Move Controls (WebSocket primary, HTTP fallback)
             async function sendInput(payload) {
                 const res = await apiFetch('/api/input', {
                     method: 'POST',
@@ -1695,25 +1974,132 @@
                     showToast(res.error || 'Không gửi được lệnh tới game.', 'rose');
                     return null;
                 }
-                // Request a fresh frame cleanly without creating parallel screenshot fetches
-                requestActionScreenshot(80);
+                requestActionScreenshot(60);
                 return res.data;
             }
 
-            // Touch / Click on Screen Canvas (measured against exact image box, clamped to 240x360)
-            if (screenWrapper && screenImg) {
-                screenWrapper.addEventListener('click', (e) => {
-                    const imgRect = screenImg.getBoundingClientRect();
-                    if (!imgRect.width || !imgRect.height) return;
+            function syncHoldHeartbeat() {
+                const hasHeld = activePointerKeys.size > 0 || activeKeyboardKeys.size > 0;
+                if (hasHeld && !holdHeartbeatTimer) {
+                    holdHeartbeatTimer = setInterval(() => {
+                        const keys = new Set([...activePointerKeys.values(), ...activeKeyboardKeys.values()]);
+                        if (keys.size === 0) {
+                            clearInterval(holdHeartbeatTimer);
+                            holdHeartbeatTimer = null;
+                            return;
+                        }
+                        keys.forEach(k => {
+                            if (!wsSendJson({ t: 'kh', k })) {
+                                apiFetch('/api/input', {
+                                    method: 'POST',
+                                    body: { action: 'key_down', value: k },
+                                    timeoutMs: 5000
+                                });
+                            }
+                        });
+                    }, 1200);
+                } else if (!hasHeld && holdHeartbeatTimer) {
+                    clearInterval(holdHeartbeatTimer);
+                    holdHeartbeatTimer = null;
+                }
+            }
 
-                    const clickX = e.clientX - imgRect.left;
-                    const clickY = e.clientY - imgRect.top;
+            function sendKeyHoldStart(key) {
+                syncHoldHeartbeat();
+                if (wsSendJson({ t: 'kd', k: key })) return;
+                sendInput({ action: 'key_down', value: key });
+            }
 
-                    // Scale and clamp to 240x360 virtual resolution
-                    const normX = Math.max(0, Math.min(239, Math.round((clickX / imgRect.width) * 240)));
-                    const normY = Math.max(0, Math.min(359, Math.round((clickY / imgRect.height) * 360)));
+            function sendKeyHoldEnd(key) {
+                syncHoldHeartbeat();
+                if (wsSendJson({ t: 'ku', k: key })) return;
+                sendInput({ action: 'key_up', value: key });
+            }
 
-                    // Show ripple marker relative to screenWrapper
+            function sendPointerPhase(phase, x, y) {
+                if (wsSendJson({ t: phase, x, y })) return;
+                if (phase === 'pm') {
+                    if (state.httpDragPending) return;
+                    state.httpDragPending = true;
+                    apiFetch('/api/input', {
+                        method: 'POST',
+                        body: { action: 'pointer_drag', x, y },
+                        timeoutMs: 5000
+                    }).finally(() => {
+                        state.httpDragPending = false;
+                    });
+                    return;
+                }
+                const action = phase === 'pd' ? 'pointer_down' : 'pointer_up';
+                sendInput({ action, x, y });
+            }
+
+            function releaseAllHeldControls() {
+                const keys = Array.from(new Set([...activePointerKeys.values(), ...activeKeyboardKeys.values()]));
+                const wasDown = state.canvasPointerDown;
+                activePointerKeys.clear();
+                activeKeyboardKeys.clear();
+                state.canvasPointerDown = false;
+                document.querySelectorAll('[data-key].scale-90').forEach(el => {
+                    el.classList.remove('scale-90', 'brightness-125');
+                });
+                syncHoldHeartbeat();
+                if (keys.length === 0 && !wasDown) return;
+                if (wsSendJson({ t: 'ra' })) return;
+                const headers = { 'Content-Type': 'application/json' };
+                if (csrfToken) headers['X-CSRF-Token'] = csrfToken;
+                fetch('/api/input', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    keepalive: true,
+                    headers,
+                    body: JSON.stringify({ action: 'release_all', keys })
+                }).catch(() => {});
+            }
+
+            // Touch / Drag on Screen Canvas (measured against exact canvas box, clamped to 240x360)
+            if (screenWrapper && screenCanvas) {
+                let activeCanvasPointerId = null;
+                let lastDragSentAt = 0;
+                let lastDragX = -1;
+                let lastDragY = -1;
+
+                function getCanvasPoint(clientX, clientY) {
+                    const rect = screenCanvas.getBoundingClientRect();
+                    if (!rect.width || !rect.height) return null;
+                    const clickX = clientX - rect.left;
+                    const clickY = clientY - rect.top;
+                    return {
+                        x: Math.max(0, Math.min(239, Math.floor((clickX / rect.width) * 240))),
+                        y: Math.max(0, Math.min(359, Math.floor((clickY / rect.height) * 360)))
+                    };
+                }
+
+                function releaseCanvasPointer(e) {
+                    if (activeCanvasPointerId === null || e.pointerId !== activeCanvasPointerId) return;
+                    const pt = getCanvasPoint(e.clientX, e.clientY) || { x: Math.max(0, lastDragX), y: Math.max(0, lastDragY) };
+                    activeCanvasPointerId = null;
+                    state.canvasPointerDown = false;
+                    try {
+                        if (screenCanvas.hasPointerCapture && screenCanvas.hasPointerCapture(e.pointerId)) {
+                            screenCanvas.releasePointerCapture(e.pointerId);
+                        }
+                    } catch (err) {}
+                    sendPointerPhase('pu', pt.x, pt.y);
+                }
+
+                screenCanvas.addEventListener('pointerdown', (e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
+                    e.preventDefault();
+                    const pt = getCanvasPoint(e.clientX, e.clientY);
+                    if (!pt) return;
+                    activeCanvasPointerId = e.pointerId;
+                    state.canvasPointerDown = true;
+                    lastDragSentAt = Date.now();
+                    lastDragX = pt.x;
+                    lastDragY = pt.y;
+                    try { if (screenCanvas.setPointerCapture) screenCanvas.setPointerCapture(e.pointerId); } catch (err) {}
+
                     if (touchMarker) {
                         const wrapRect = screenWrapper.getBoundingClientRect();
                         touchMarker.style.left = `${e.clientX - wrapRect.left}px`;
@@ -1722,20 +2108,54 @@
                         if (state.touchMarkerTimer) clearTimeout(state.touchMarkerTimer);
                         state.touchMarkerTimer = setTimeout(() => touchMarker.classList.add('hidden'), 250);
                     }
-
-                    sendInput({ action: 'click', x: normX, y: normY });
+                    sendPointerPhase('pd', pt.x, pt.y);
                 });
+
+                screenCanvas.addEventListener('pointermove', (e) => {
+                    if (activeCanvasPointerId === null || e.pointerId !== activeCanvasPointerId) return;
+                    const pt = getCanvasPoint(e.clientX, e.clientY);
+                    if (!pt) return;
+                    const now = Date.now();
+                    if (now - lastDragSentAt < 33) return;
+                    if (Math.abs(pt.x - lastDragX) < 2 && Math.abs(pt.y - lastDragY) < 2) return;
+                    lastDragSentAt = now;
+                    lastDragX = pt.x;
+                    lastDragY = pt.y;
+                    sendPointerPhase('pm', pt.x, pt.y);
+                });
+
+                screenCanvas.addEventListener('pointerup', releaseCanvasPointer);
+                screenCanvas.addEventListener('pointercancel', releaseCanvasPointer);
+                screenCanvas.addEventListener('lostpointercapture', releaseCanvasPointer);
             }
 
-            // Keypad Event Handlers
+            // Keypad Hold-to-Move Event Handlers
             document.querySelectorAll('[data-key]').forEach(btn => {
                 const key = btn.getAttribute('data-key');
-                btn.addEventListener('click', (e) => {
+                const releaseBtn = (e) => {
+                    const held = activePointerKeys.get(e.pointerId);
+                    if (!held) return;
+                    activePointerKeys.delete(e.pointerId);
+                    btn.classList.remove('scale-90', 'brightness-125');
+                    try {
+                        if (btn.hasPointerCapture && btn.hasPointerCapture(e.pointerId)) {
+                            btn.releasePointerCapture(e.pointerId);
+                        }
+                    } catch (err) {}
+                    sendKeyHoldEnd(held);
+                };
+                btn.addEventListener('pointerdown', (e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
                     e.preventDefault();
+                    if (activePointerKeys.has(e.pointerId)) return;
+                    activePointerKeys.set(e.pointerId, key);
                     btn.classList.add('scale-90', 'brightness-125');
-                    setTimeout(() => btn.classList.remove('scale-90', 'brightness-125'), 120);
-                    sendInput({ action: 'key', value: key });
+                    try { if (btn.setPointerCapture) btn.setPointerCapture(e.pointerId); } catch (err) {}
+                    sendKeyHoldStart(key);
                 });
+                btn.addEventListener('pointerup', releaseBtn);
+                btn.addEventListener('pointercancel', releaseBtn);
+                btn.addEventListener('lostpointercapture', releaseBtn);
             });
 
             // Quick Mod Chips
@@ -2059,6 +2479,7 @@
             if (btnRestart) {
                 btnRestart.addEventListener('click', async () => {
                     if (!confirm("Bạn có chắc chắn muốn khởi động lại game không?")) return;
+                    releaseAllHeldControls();
                     btnRestart.disabled = true;
                     try {
                         const res = await apiFetch('/api/restart', {
@@ -2089,7 +2510,11 @@
             if (btnRefresh) {
                 btnRefresh.addEventListener('click', () => {
                     showToast("Đang làm mới khung hình...", "indigo");
-                    restartTimer({ single: state.fpsInterval === 0 });
+                    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+                        wsSendJson({ t: 'refresh' });
+                    } else {
+                        restartTimer({ single: state.fpsInterval === 0 });
+                    }
                     fetchStatus();
                 });
             }
@@ -2399,14 +2824,17 @@
                 btnSwitchServer.addEventListener('click', async () => {
                     const sVal = loginServer ? parseInt(loginServer.value, 10) : 0;
                     if (!sVal || sVal < 1 || sVal > 13) {
-                        showToast("Vui lòng chọn một máy chủ cụ thể (Vũ trụ 1 - 12 hoặc Võ Đài)", "amber");
+                        showToast("Vui lòng chọn một máy chủ cụ thể (1 - 13)", "amber");
                         if (loginServer) loginServer.focus();
                         return;
                     }
+                    const sLabel = loginServer && loginServer.selectedIndex >= 0
+                        ? loginServer.options[loginServer.selectedIndex].text
+                        : `Vũ trụ ${sVal}`;
                     btnSwitchServer.disabled = true;
                     const origText = btnSwitchServer.textContent;
                     btnSwitchServer.textContent = "Đang đổi...";
-                    showToast(`Đang chuyển sang Máy chủ: Vũ trụ ${sVal}...`, "indigo");
+                    showToast(`Đang chuyển sang Máy chủ: ${sLabel}...`, "indigo");
 
                     try {
                         const res = await apiFetch('/api/select_server', {
@@ -2416,7 +2844,7 @@
                         });
                         if (res.redirected) return;
                         if (res.ok && res.data && res.data.status === 'ok') {
-                            showToast(res.data.message || `Đã chuyển sang Vũ trụ ${sVal}!`, "emerald");
+                            showToast(res.data.message || `Đã chuyển sang ${sLabel}!`, "emerald");
                             try { localStorage.setItem('nro_saved_server', sVal.toString()); } catch (e) {}
                         } else {
                             showToast(res.error || "Lỗi khi đổi máy chủ", "rose");
@@ -2598,6 +3026,7 @@
                 btnLogout.addEventListener('click', async () => {
                     if (!confirm("Bạn có chắc chắn muốn khóa bảng điều khiển và đăng xuất?")) return;
                     btnLogout.disabled = true;
+                    releaseAllHeldControls();
                     stopAllPolling();
                     try {
                         await apiFetch('/api/auth/logout', { method: 'POST', body: {} });
@@ -2697,11 +3126,15 @@
                         });
                         if (res.redirected) return;
                         if (res.ok && res.data && res.data.status === 'ok') {
+                            if (res.data.csrf_token) csrfToken = res.data.csrf_token;
                             showToast("Đã đổi tài khoản và mật khẩu thành công!", "emerald");
                             currentAdminUser = newUser;
                             if (modalChangeAuth) modalChangeAuth.classList.add('hidden');
                             const defaultWarn = document.getElementById('default-pin-warning');
                             if (defaultWarn) defaultWarn.classList.add('hidden');
+                            if (state.ws && !state.wsFallbackOnly && !document.hidden) {
+                                connectControlSocket();
+                            }
                         } else {
                             showAuthErr(res.error || "Không thể đổi thông tin");
                         }
@@ -2714,8 +3147,24 @@
                 });
             }
 
-            // Keyboard Pass-through (Desktop users, modal-aware & backend ALLOWED_KEYS safe)
+            // Keyboard Pass-through (Desktop users, hold-to-move via keydown + keyup)
             const allowedSingleKeyRegex = /^[a-zA-Z0-9@._\-+/:!?$%&]$/;
+            const keyMap = {
+                'ArrowUp': 'up',
+                'ArrowDown': 'down',
+                'ArrowLeft': 'left',
+                'ArrowRight': 'right',
+                'Enter': 'ok',
+                'F1': 'f1',
+                'F2': 'f2',
+                'Escape': 'f1',
+                'Backspace': 'backspace',
+                'Tab': 'Tab',
+                ' ': 'space',
+                '*': 'star',
+                '#': 'hash'
+            };
+
             window.addEventListener('keydown', (e) => {
                 const openModals = [modalUpload, modalLogs, modalChangeAuth].filter(
                     m => m && !m.classList.contains('hidden')
@@ -2733,33 +3182,35 @@
                     return;
                 }
 
-                const keyMap = {
-                    'ArrowUp': 'up',
-                    'ArrowDown': 'down',
-                    'ArrowLeft': 'left',
-                    'ArrowRight': 'right',
-                    'Enter': 'ok',
-                    'F1': 'f1',
-                    'F2': 'f2',
-                    'Escape': 'f1',
-                    'Backspace': 'backspace',
-                    'Tab': 'Tab',
-                    ' ': 'space',
-                    '*': 'star',
-                    '#': 'hash'
-                };
-
-                if (Object.prototype.hasOwnProperty.call(keyMap, e.key)) {
-                    e.preventDefault();
-                    sendInput({ action: 'key', value: keyMap[e.key] });
+                if (e.repeat) {
+                    if (activeKeyboardKeys.has(e.code)) e.preventDefault();
                     return;
                 }
 
-                // Printable single characters accepted by backend ALLOWED_KEYS
-                if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && allowedSingleKeyRegex.test(e.key)) {
-                    e.preventDefault();
-                    sendInput({ action: 'key', value: e.key });
+                let mapped = null;
+                if (Object.prototype.hasOwnProperty.call(keyMap, e.key)) {
+                    mapped = keyMap[e.key];
+                } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey && allowedSingleKeyRegex.test(e.key)) {
+                    mapped = e.key;
                 }
+                if (!mapped) return;
+
+                e.preventDefault();
+                if (activeKeyboardKeys.has(e.code)) return;
+                activeKeyboardKeys.set(e.code, mapped);
+                sendKeyHoldStart(mapped);
+            });
+
+            window.addEventListener('keyup', (e) => {
+                const mapped = activeKeyboardKeys.get(e.code);
+                if (!mapped) return;
+                activeKeyboardKeys.delete(e.code);
+                e.preventDefault();
+                sendKeyHoldEnd(mapped);
+            });
+
+            window.addEventListener('blur', () => {
+                releaseAllHeldControls();
             });
 
             // =====================================================================
@@ -3043,32 +3494,37 @@
                 }
             }
 
-            // Initial bootstrap
-            checkAuthStatus();
-            loadProfiles();
-            loadNotifyConfig();
-
-            // Start initial screenshot (single frame when paused in Eco mode, loop otherwise) & status polling
-            fetchScreenshot({ single: state.fpsInterval === 0 });
-            fetchStatus();
+            // Initial bootstrap (wait for checkAuthStatus first so csrfToken is guaranteed fresh before opening WS)
+            (async () => {
+                await checkAuthStatus();
+                if (state.redirecting) return;
+                loadProfiles();
+                loadNotifyConfig();
+                fetchStatus();
+                if (!state.wsFallbackOnly && !document.hidden) {
+                    connectControlSocket();
+                } else {
+                    fetchScreenshot({ single: state.fpsInterval === 0 });
+                }
+            })();
 
             document.addEventListener('visibilitychange', () => {
                 if (document.hidden) {
+                    releaseAllHeldControls();
                     stopAllPolling();
                 } else if (!state.redirecting) {
                     fetchStatus();
-                    if (state.fpsInterval > 0) {
+                    if (!state.wsFallbackOnly) {
+                        connectControlSocket();
+                    } else if (state.fpsInterval > 0) {
                         fetchScreenshot();
                     }
                 }
             });
 
             window.addEventListener('beforeunload', () => {
+                releaseAllHeldControls();
                 stopAllPolling();
-                if (state.currentObjectUrl) {
-                    URL.revokeObjectURL(state.currentObjectUrl);
-                    state.currentObjectUrl = null;
-                }
             });
         })();
     </script>
