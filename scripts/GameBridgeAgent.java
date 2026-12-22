@@ -2847,6 +2847,176 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
+    // Assign / remove / toggle a learned skill in Hùng Hero's 10-slot auto-skill list (nro.j.a) by exact templateId.
+    // Never confuses myChar.L index with hotbar slot, and never accidentally toggles Tàn Sát off.
+    private static volatile String lastSkillError = "";
+
+    public static synchronized boolean assignAutoSkill(int templateId, String mode, int slot1Based) {
+        lastSkillError = "";
+        try {
+            if (templateId < 0) {
+                lastSkillError = "ID chiêu thức không hợp lệ.";
+                return false;
+            }
+            if (!isMidletLoaded() || getMyChar() == null) {
+                lastSkillError = "Chưa vào trong game.";
+                return false;
+            }
+            ensureModControllerInitialized();
+            Class<?> clsJ = getGameClass("nro.j");
+            Class<?> clsCd = getGameClass("nro.cd");
+            Class<?> clsCt = getGameClass("nro.ct");
+            Class<?> clsCr = getGameClass("nro.cr");
+            if (clsJ == null) {
+                lastSkillError = "Không tìm thấy lớp Auto Skill (nro.j).";
+                return false;
+            }
+
+            // Drain pending queue nro.j.b so nro.j.E() doesn't overwrite our assignment later
+            try {
+                Method mE = getTypedMethod(clsJ, "E", true, void.class);
+                if (mE != null) mE.invoke(null);
+            } catch (Throwable ignored) {}
+            Field fAutoB = getTypedField(clsJ, "b", Vector.class);
+            if (fAutoB != null) {
+                Vector pendingB = (Vector) fAutoB.get(null);
+                if (pendingB != null && pendingB.size() > 0) pendingB.removeAllElements();
+            }
+
+            Field fAutoA = getTypedField(clsJ, "a", Vector.class);
+            if (fAutoA == null) {
+                lastSkillError = "Không tìm thấy danh sách Auto Skill (nro.j.a).";
+                return false;
+            }
+            Vector autoSkills = (Vector) fAutoA.get(null);
+            if (autoSkills == null) {
+                lastSkillError = "Danh sách Auto Skill chưa khởi tạo.";
+                return false;
+            }
+            while (autoSkills.size() < 10) autoSkills.addElement(null);
+            while (autoSkills.size() > 10) autoSkills.removeElementAt(autoSkills.size() - 1);
+
+            String m = (mode != null) ? mode.trim().toLowerCase(Locale.ROOT) : "toggle";
+            int targetIdx = Math.max(0, Math.min(9, slot1Based - 1));
+
+            // Check if already present in autoSkills
+            int existingIdx = -1;
+            for (int i = 0; i < autoSkills.size(); i++) {
+                if (getSkillTemplateId(autoSkills.elementAt(i)) == templateId) {
+                    existingIdx = i;
+                    break;
+                }
+            }
+
+            if ("remove".equals(m) || ("toggle".equals(m) && existingIdx >= 0)) {
+                int removed = 0;
+                for (int i = 0; i < autoSkills.size(); i++) {
+                    if (getSkillTemplateId(autoSkills.elementAt(i)) == templateId) {
+                        autoSkills.setElementAt(null, i);
+                        removed++;
+                    }
+                }
+                if (removed == 0) {
+                    return true;
+                }
+                try {
+                    Method mF = getTypedMethod(clsJ, "F", true, void.class);
+                    if (mF != null) mF.invoke(null);
+                } catch (Throwable ignored) {}
+                System.out.println("[BRIDGE] Removed skill id=" + templateId + " from autoSkills (" + removed + " slot(s))");
+                return true;
+            }
+
+            // Locate exact learned skill object by templateId in myChar.L, then active/backup hotbars
+            Object chosenSkill = null;
+            Object myChar = getMyChar();
+            if (clsCd != null && myChar != null) {
+                Field fL = getTypedFieldByTypeName(clsCd, "L", "nro.cS");
+                if (fL != null) {
+                    Vector learned = (Vector) fL.get(myChar);
+                    if (learned != null) {
+                        for (int i = 0; i < learned.size(); i++) {
+                            Object s = learned.elementAt(i);
+                            if (s != null && getSkillTemplateId(s) == templateId) {
+                                chosenSkill = s;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (chosenSkill == null && clsCt != null && clsCr != null) {
+                Field fCs = getTypedField(clsCr, "cS", boolean.class);
+                boolean alt = (fCs != null) && fCs.getBoolean(null);
+                Field fC = getTypedFieldByTypeName(clsCt, "c", "nro.ao[]");
+                Field fD = getTypedFieldByTypeName(clsCt, "d", "nro.ao[]");
+                Object[][] bars = new Object[][]{
+                    alt ? (fC != null ? (Object[]) fC.get(null) : null) : (fD != null ? (Object[]) fD.get(null) : null),
+                    alt ? (fD != null ? (Object[]) fD.get(null) : null) : (fC != null ? (Object[]) fC.get(null) : null)
+                };
+                for (int b = 0; b < bars.length && chosenSkill == null; b++) {
+                    Object[] bar = bars[b];
+                    if (bar == null) continue;
+                    for (int i = 0; i < bar.length; i++) {
+                        if (bar[i] != null && getSkillTemplateId(bar[i]) == templateId) {
+                            chosenSkill = bar[i];
+                            break;
+                        }
+                    }
+                }
+            }
+            if (chosenSkill == null) {
+                lastSkillError = "Nhân vật chưa học chiêu thức có ID=" + templateId + ".";
+                return false;
+            }
+
+            if ("primary".equals(m) || "set".equals(m)) {
+                // Remove duplicates from other slots so the skill lives cleanly in targetIdx
+                for (int i = 0; i < autoSkills.size(); i++) {
+                    if (i != targetIdx && getSkillTemplateId(autoSkills.elementAt(i)) == templateId) {
+                        autoSkills.setElementAt(null, i);
+                    }
+                }
+                // If placing into primary slot 0 and slot 0 holds another skill, shift it to an empty slot instead of losing it
+                Object displaced = autoSkills.elementAt(targetIdx);
+                autoSkills.setElementAt(chosenSkill, targetIdx);
+                if ("primary".equals(m) && displaced != null && getSkillTemplateId(displaced) != templateId) {
+                    for (int i = 0; i < autoSkills.size(); i++) {
+                        if (i != targetIdx && autoSkills.elementAt(i) == null) {
+                            autoSkills.setElementAt(displaced, i);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                // "add" or "toggle" (when not present): reuse first empty slot, fallback targetIdx
+                if (existingIdx < 0) {
+                    int emptyIdx = -1;
+                    for (int i = 0; i < autoSkills.size(); i++) {
+                        if (autoSkills.elementAt(i) == null) {
+                            emptyIdx = i;
+                            break;
+                        }
+                    }
+                    autoSkills.setElementAt(chosenSkill, emptyIdx >= 0 ? emptyIdx : targetIdx);
+                }
+            }
+
+            // Persist via nro.j.F() ("listSkillsAuto")
+            try {
+                Method mF = getTypedMethod(clsJ, "F", true, void.class);
+                if (mF != null) mF.invoke(null);
+            } catch (Throwable ignored) {}
+
+            System.out.println("[BRIDGE] assignAutoSkill id=" + templateId + " (" + getSkillTemplateName(chosenSkill) + ") mode=" + m + " slot=" + (targetIdx + 1));
+            return true;
+        } catch (Throwable t) {
+            lastSkillError = "Lỗi gán chiêu: " + t.getMessage();
+            System.out.println("[BRIDGE] assignAutoSkill error: " + t);
+            return false;
+        }
+    }
+
     private static boolean hasValidAutoSkill() {
         try {
             Class<?> clsJ = getGameClass("nro.j");
@@ -3233,38 +3403,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     status.put("skh_count", skhList.size());
                     status.put("skh_items", skhList);
 
-                    // Read character learned skills
-                    List<Map<String, Object>> skillList = new ArrayList<Map<String, Object>>();
-                    try {
-                        Field fL = getTypedFieldByTypeName(cCls, "L", "nro.cS");
-                        if (fL != null) {
-                            Vector learned = (Vector) fL.get(charObj);
-                            if (learned != null) {
-                                for (int i = 0; i < learned.size(); i++) {
-                                    Object s = learned.elementAt(i);
-                                    if (s != null) {
-                                        Map<String, Object> skMap = new LinkedHashMap<String, Object>();
-                                        int sId = getSkillTemplateId(s);
-                                        String sName = getSkillTemplateName(s);
-                                        Field fPoint = getTypedField(s.getClass(), "bU", int.class);
-                                        int pt = (fPoint != null) ? fPoint.getInt(s) : 0;
-                                        skMap.put("index", i + 1);
-                                        skMap.put("id", sId);
-                                        skMap.put("name", sName);
-                                        skMap.put("point", pt);
-                                        skMap.put("is_melee", isBasicMeleeSkill(s));
-                                        skillList.add(skMap);
-                                    }
-                                }
-                            }
-                        }
-                    } catch (Throwable t) {
-                        System.out.println("[BRIDGE] Error reading character skills: " + t);
-                    }
-                    status.put("skills", skillList);
-
-                    // Read hotbar skills (slots 1 to 5)
+                    // Read hotbar skills (slots 1 to 10) first so we can map templateId -> hotbar slot accurately
                     List<Map<String, Object>> hotbarList = new ArrayList<Map<String, Object>>();
+                    Map<Integer, Integer> templateToHotbarSlot = new HashMap<Integer, Integer>();
                     try {
                         Class<?> clsCt = getGameClass("nro.ct");
                         Class<?> clsCr = getGameClass("nro.cr");
@@ -3280,8 +3421,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                         Map<String, Object> hbMap = new LinkedHashMap<String, Object>();
                                         hbMap.put("slot", i + 1);
                                         if (s != null) {
-                                            hbMap.put("id", getSkillTemplateId(s));
+                                            int hId = getSkillTemplateId(s);
+                                            hbMap.put("id", hId);
                                             hbMap.put("name", getSkillTemplateName(s));
+                                            if (hId >= 0 && !templateToHotbarSlot.containsKey(Integer.valueOf(hId))) {
+                                                templateToHotbarSlot.put(Integer.valueOf(hId), Integer.valueOf(i + 1));
+                                            }
                                         } else {
                                             hbMap.put("id", -1);
                                             hbMap.put("name", "Trống");
@@ -3294,8 +3439,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     } catch (Throwable ignored) {}
                     status.put("hotbar", hotbarList);
 
-                    // Read auto attack skill list (nro.j.a)
+                    // Read auto attack skill list (nro.j.a) with exact slot numbers & template IDs
                     List<String> autoSkillNames = new ArrayList<String>();
+                    List<Integer> autoSkillIds = new ArrayList<Integer>();
+                    Map<Integer, List<Integer>> templateToAutoSlots = new HashMap<Integer, List<Integer>>();
                     try {
                         Class<?> clsJ = getGameClass("nro.j");
                         if (clsJ != null) {
@@ -3306,7 +3453,18 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     for (int i = 0; i < av.size(); i++) {
                                         Object s = av.elementAt(i);
                                         if (s != null) {
-                                            autoSkillNames.add(getSkillTemplateName(s));
+                                            int aId = getSkillTemplateId(s);
+                                            String aName = getSkillTemplateName(s);
+                                            autoSkillNames.add(aName);
+                                            autoSkillIds.add(Integer.valueOf(aId));
+                                            if (aId >= 0) {
+                                                List<Integer> slots = templateToAutoSlots.get(Integer.valueOf(aId));
+                                                if (slots == null) {
+                                                    slots = new ArrayList<Integer>();
+                                                    templateToAutoSlots.put(Integer.valueOf(aId), slots);
+                                                }
+                                                slots.add(Integer.valueOf(i + 1));
+                                            }
                                         }
                                     }
                                 }
@@ -3314,6 +3472,51 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         }
                     } catch (Throwable ignored) {}
                     status.put("auto_skills", autoSkillNames);
+                    status.put("auto_skill_ids", autoSkillIds);
+
+                    // Read character learned skills (nro.ao: ef = level/point, bU = damage, ee = manaUse, ec = coolDown)
+                    List<Map<String, Object>> skillList = new ArrayList<Map<String, Object>>();
+                    try {
+                        Field fL = getTypedFieldByTypeName(cCls, "L", "nro.cS");
+                        if (fL != null) {
+                            Vector learned = (Vector) fL.get(charObj);
+                            if (learned != null) {
+                                for (int i = 0; i < learned.size(); i++) {
+                                    Object s = learned.elementAt(i);
+                                    if (s != null) {
+                                        Map<String, Object> skMap = new LinkedHashMap<String, Object>();
+                                        int sId = getSkillTemplateId(s);
+                                        String sName = getSkillTemplateName(s);
+                                        Field fLevel = getTypedField(s.getClass(), "ef", int.class);
+                                        Field fDmg = getTypedField(s.getClass(), "bU", int.class);
+                                        Field fMana = getTypedField(s.getClass(), "ee", int.class);
+                                        Field fCd = getTypedField(s.getClass(), "ec", int.class);
+                                        int lvl = (fLevel != null) ? fLevel.getInt(s) : 0;
+                                        int dmg = (fDmg != null) ? fDmg.getInt(s) : 0;
+                                        int mana = (fMana != null) ? fMana.getInt(s) : 0;
+                                        int cdMs = (fCd != null) ? fCd.getInt(s) : 0;
+                                        Integer hbSlot = templateToHotbarSlot.get(Integer.valueOf(sId));
+                                        List<Integer> aSlots = templateToAutoSlots.get(Integer.valueOf(sId));
+                                        skMap.put("index", i + 1);
+                                        skMap.put("hotbar_slot", hbSlot != null ? hbSlot.intValue() : -1);
+                                        skMap.put("id", sId);
+                                        skMap.put("name", sName);
+                                        skMap.put("point", lvl);
+                                        skMap.put("damage", dmg);
+                                        skMap.put("mana_use", mana);
+                                        skMap.put("cooldown_ms", cdMs);
+                                        skMap.put("is_melee", isBasicMeleeSkill(s));
+                                        skMap.put("is_auto", aSlots != null && !aSlots.isEmpty());
+                                        skMap.put("auto_slots", aSlots != null ? aSlots : new ArrayList<Integer>());
+                                        skillList.add(skMap);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable t) {
+                        System.out.println("[BRIDGE] Error reading character skills: " + t);
+                    }
+                    status.put("skills", skillList);
                 }
             }
         } catch (Throwable t) {
@@ -3944,6 +4147,34 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         int skillNumber = configurePunchSkill();
                         if (skillNumber <= 0) skillNumber = 1;
                         jsonResp = "{\"status\": \"ok\", \"skill\": " + skillNumber + "}";
+                    } else if (path.equals("/api/game/assign_skill")) {
+                        String idStr = params.get("id");
+                        String modeStr = params.get("mode");
+                        String slotStr = params.get("slot");
+                        if (idStr == null || idStr.trim().isEmpty()) {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Missing skill id\"}";
+                        } else {
+                            try {
+                                int skillId = Integer.parseInt(idStr.trim());
+                                int slotNum = 1;
+                                if (slotStr != null && !slotStr.trim().isEmpty()) {
+                                    slotNum = Integer.parseInt(slotStr.trim());
+                                }
+                                String modeVal = (modeStr != null && !modeStr.trim().isEmpty()) ? modeStr.trim() : "toggle";
+                                boolean ok = assignAutoSkill(skillId, modeVal, slotNum);
+                                if (ok) {
+                                    jsonResp = "{\"status\": \"ok\", \"id\": " + skillId + ", \"mode\": \"" + escapeJson(modeVal) + "\", \"slot\": " + slotNum + "}";
+                                } else {
+                                    statusCode = 400;
+                                    String errMsg = (lastSkillError != null && !lastSkillError.isEmpty()) ? lastSkillError : "Could not assign skill";
+                                    jsonResp = "{\"status\": \"error\", \"error\": \"" + escapeJson(errMsg) + "\"}";
+                                }
+                            } catch (NumberFormatException nfe) {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Invalid skill id or slot\"}";
+                            }
+                        }
                     } else if (path.equals("/api/game/auto_farm")) {
                         // Batch auto farm sequence with smart map travel & persistent 24/7 state
                         final String mapStr = params.get("map");

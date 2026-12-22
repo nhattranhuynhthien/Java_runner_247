@@ -2218,6 +2218,44 @@ def handle_mod_action():
             err_msg = "GameBridge đang khởi động. Vui lòng bấm lại sau 2 giây..."
         return jsonify({"error": f"GameBridge chưa sẵn sàng: {err_msg}"}), 503
 
+@app.route('/api/assign_skill', methods=['POST'])
+def handle_assign_skill():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+
+    data = get_json_dict()
+    try:
+        skill_id = int(data.get("id"))
+    except (ValueError, TypeError):
+        return jsonify({"error": "ID chiêu thức không hợp lệ!"}), 400
+    if skill_id < 0 or skill_id > 999:
+        return jsonify({"error": "ID chiêu thức ngoài phạm vi hợp lệ!"}), 400
+
+    mode = str(data.get("mode", "toggle") or "toggle").strip().lower()
+    if mode not in ("toggle", "add", "remove", "set", "primary"):
+        return jsonify({"error": "Chế độ gán chiêu không hợp lệ!"}), 400
+
+    try:
+        slot = int(data.get("slot", 1) or 1)
+    except (ValueError, TypeError):
+        slot = 1
+    if slot < 1 or slot > 10:
+        return jsonify({"error": "Ô Auto Skill phải từ 1 đến 10!"}), 400
+
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/assign_skill?id={skill_id}&mode={urllib.parse.quote(mode)}&slot={slot}"
+        res_data = bridge_call(url, timeout=3.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": (res_data.get("error") if isinstance(res_data, dict) else None) or "Không thể gán chiêu thức."}), 400
+        return jsonify({"status": "ok", "id": skill_id, "mode": mode, "slot": slot})
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        err_msg = str(e)
+        if "Connection refused" in err_msg:
+            err_msg = "GameBridge đang khởi động. Vui lòng bấm lại sau 2 giây..."
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {err_msg}"}), 503
+
 @app.route('/api/auto_farm', methods=['POST'])
 def handle_auto_farm():
     """

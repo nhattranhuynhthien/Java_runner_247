@@ -1766,25 +1766,42 @@
                         }
                     }
 
-                    // Render character learned skills (safe DOM nodes + addEventListener)
+                    // Render character learned skills (accurate level/hotbar slot/auto state, safe DOM nodes)
                     const rawSkills = Array.isArray(game.skills) ? game.skills : [];
                     const validSkills = rawSkills.filter(sk => sk && typeof sk === 'object');
+                    const autoNames = Array.isArray(game.auto_skills) ? game.auto_skills.filter(Boolean) : [];
                     if (elSkillCount) elSkillCount.textContent = `${validSkills.length} chiêu`;
                     if (elSkillList) {
                         if (validSkills.length === 0) {
                             setPlaceholderText(elSkillList, 'Chưa tải được danh sách chiêu thức.');
                         } else {
                             const frag = document.createDocumentFragment();
+
+                            // Current Auto Skill summary row
+                            const autoBar = document.createElement('div');
+                            autoBar.className = 'flex items-center justify-between gap-2 bg-emerald-950/35 border border-emerald-500/25 rounded px-2 py-1 mb-1 text-[10px]';
+                            const autoLabel = document.createElement('span');
+                            autoLabel.className = 'text-emerald-300 font-semibold truncate';
+                            autoLabel.textContent = autoNames.length > 0
+                                ? `Auto hiện tại: ${autoNames.join(' • ')}`
+                                : 'Auto hiện tại: Chưa gán chiêu nào';
+                            autoBar.appendChild(autoLabel);
+                            frag.appendChild(autoBar);
+
                             validSkills.forEach(sk => {
                                 const row = document.createElement('div');
-                                row.className = 'flex items-center justify-between bg-slate-900/80 border border-white/5 rounded px-2 py-1';
+                                const isAuto = Boolean(sk.is_auto);
+                                const autoSlots = Array.isArray(sk.auto_slots) ? sk.auto_slots : [];
+                                row.className = isAuto
+                                    ? 'flex items-center justify-between gap-1.5 bg-emerald-950/25 border border-emerald-500/30 rounded px-2 py-1'
+                                    : 'flex items-center justify-between gap-1.5 bg-slate-900/80 border border-white/5 rounded px-2 py-1';
 
                                 const info = document.createElement('div');
-                                info.className = 'flex items-center gap-1.5 min-w-0';
+                                info.className = 'flex flex-wrap items-center gap-1 min-w-0';
 
                                 const nameEl = document.createElement('span');
-                                nameEl.className = 'text-cyan-300 font-bold truncate';
-                                nameEl.textContent = `⚡ ${sk.name ? String(sk.name) : 'Chiêu #' + String(sk.index ?? '?')}`;
+                                nameEl.className = isAuto ? 'text-emerald-300 font-bold truncate' : 'text-cyan-300 font-bold truncate';
+                                nameEl.textContent = sk.name ? String(sk.name) : `Chiêu #${String(sk.id ?? '?')}`;
                                 info.appendChild(nameEl);
 
                                 const lvlEl = document.createElement('span');
@@ -1792,24 +1809,56 @@
                                 lvlEl.textContent = `Cấp ${sk.point ?? 0}`;
                                 info.appendChild(lvlEl);
 
+                                const hbSlot = Number(sk.hotbar_slot);
+                                if (Number.isInteger(hbSlot) && hbSlot >= 1 && hbSlot <= 10) {
+                                    const hbEl = document.createElement('span');
+                                    hbEl.className = 'text-slate-300 text-[9px] bg-slate-800 px-1 py-0.5 rounded border border-white/10 whitespace-nowrap';
+                                    hbEl.textContent = `Ô ${hbSlot}`;
+                                    info.appendChild(hbEl);
+                                }
+
                                 if (sk.is_melee) {
                                     const meleeEl = document.createElement('span');
-                                    meleeEl.className = 'text-emerald-400 text-[9px] bg-emerald-950/60 px-1 py-0.5 rounded border border-emerald-500/30 whitespace-nowrap';
+                                    meleeEl.className = 'text-sky-300 text-[9px] bg-sky-950/60 px-1 py-0.5 rounded border border-sky-500/30 whitespace-nowrap';
                                     meleeEl.textContent = 'Cận chiến';
                                     info.appendChild(meleeEl);
                                 }
 
+                                if (isAuto) {
+                                    const autoBadge = document.createElement('span');
+                                    autoBadge.className = 'text-emerald-300 text-[9px] bg-emerald-950/70 px-1 py-0.5 rounded border border-emerald-500/40 whitespace-nowrap font-bold';
+                                    autoBadge.textContent = autoSlots.length > 0 ? `Auto #${autoSlots.join(',')}` : 'Đang Auto';
+                                    info.appendChild(autoBadge);
+                                }
+
                                 row.appendChild(info);
 
-                                const skillIdx = Number(sk.index);
-                                if (Number.isInteger(skillIdx) && skillIdx >= 1 && skillIdx <= 10) {
+                                const skillId = Number(sk.id);
+                                if (Number.isInteger(skillId) && skillId >= 0) {
+                                    const btnWrap = document.createElement('div');
+                                    btnWrap.className = 'flex items-center gap-1 shrink-0';
+
+                                    if (!autoSlots.includes(1)) {
+                                        const btnPrimary = document.createElement('button');
+                                        btnPrimary.type = 'button';
+                                        btnPrimary.className = 'text-[9px] px-1.5 py-0.5 rounded bg-amber-950/70 hover:bg-amber-900 text-amber-300 border border-amber-500/30 active:scale-95 transition whitespace-nowrap';
+                                        btnPrimary.title = 'Đặt làm chiêu chính ở ô Auto #1';
+                                        btnPrimary.textContent = 'Chính';
+                                        btnPrimary.addEventListener('click', () => assignSkillAuto(skillId, sk.name, 'primary', 1));
+                                        btnWrap.appendChild(btnPrimary);
+                                    }
+
                                     const btn = document.createElement('button');
                                     btn.type = 'button';
-                                    btn.className = 'text-[9px] px-1.5 py-0.5 rounded bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-500/30 active:scale-95 transition whitespace-nowrap';
-                                    btn.title = 'Gán vào ô chiêu đánh auto';
-                                    btn.textContent = 'Gán Auto';
-                                    btn.addEventListener('click', () => setSkillForAuto(skillIdx));
-                                    row.appendChild(btn);
+                                    btn.className = isAuto
+                                        ? 'text-[9px] px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-500/30 active:scale-95 transition whitespace-nowrap'
+                                        : 'text-[9px] px-1.5 py-0.5 rounded bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-500/30 active:scale-95 transition whitespace-nowrap';
+                                    btn.title = isAuto ? 'Gỡ chiêu này khỏi Auto Skill' : 'Thêm chiêu này vào Auto Skill (không tắt Tàn sát)';
+                                    btn.textContent = isAuto ? 'Bỏ Auto' : 'Gán Auto';
+                                    btn.addEventListener('click', () => assignSkillAuto(skillId, sk.name, isAuto ? 'remove' : 'add', 1));
+                                    btnWrap.appendChild(btn);
+
+                                    row.appendChild(btnWrap);
                                 }
 
                                 frag.appendChild(row);
@@ -2466,21 +2515,26 @@
             const btnFixStuck = document.getElementById('btn-fix-stuck');
             if (btnFixStuck) btnFixStuck.addEventListener('click', triggerAntiStuck);
 
-            async function setSkillForAuto(idx) {
-                const skillNum = Number(idx);
-                if (!Number.isInteger(skillNum) || skillNum < 1 || skillNum > 10) {
-                    showToast("Chỉ số chiêu thức không hợp lệ (1 - 10)", "amber");
+            async function assignSkillAuto(skillId, skillName, mode = 'toggle', slot = 1) {
+                const idNum = Number(skillId);
+                if (!Number.isInteger(idNum) || idNum < 0) {
+                    showToast("ID chiêu thức không hợp lệ", "amber");
                     return;
                 }
-                showToast(`⚡ Đang gán chiêu ô ${skillNum} làm chiêu auto...`, "indigo");
-                const res = await apiFetch('/api/mod_action', {
+                const label = skillName ? String(skillName) : `ID ${idNum}`;
+                const actionText = mode === 'remove' ? 'Đang gỡ' : (mode === 'primary' ? 'Đang đặt chiêu chính' : 'Đang gán Auto');
+                showToast(`${actionText}: ${label}...`, "indigo");
+                const res = await apiFetch('/api/assign_skill', {
                     method: 'POST',
-                    body: { cmd: `skill${skillNum} 1,ats` }
+                    body: { id: idNum, mode, slot }
                 });
                 if (res.redirected) return;
                 if (res.ok && res.data && res.data.status === 'ok') {
-                    showToast(`✅ Đã gán chiêu ô ${skillNum} và kích hoạt Auto Skill!`, "emerald");
-                    setTimeout(fetchStatus, 500);
+                    const doneText = mode === 'remove'
+                        ? `Đã gỡ ${label} khỏi Auto Skill`
+                        : (mode === 'primary' ? `Đã đặt ${label} làm chiêu Auto #1` : `Đã thêm ${label} vào Auto Skill`);
+                    showToast(doneText, "emerald");
+                    setTimeout(fetchStatus, 300);
                 } else {
                     showToast(res.error || "Không thể gán chiêu", "rose");
                 }
