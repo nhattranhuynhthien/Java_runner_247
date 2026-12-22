@@ -33,6 +33,7 @@ SERVER_START_TIME = time.time()
 ROM_FILE = os.path.abspath(os.environ.get("ROM_FILE", "/data/roms/NRO.jar"))
 BRIDGE_HOST = "127.0.0.1"
 BRIDGE_PORT = 28888
+MAX_SERVER_NUM = 50
 
 # Y offset for cropping out the MicroEmulator window menu bar
 MENU_BAR_OFFSET = 24
@@ -786,6 +787,10 @@ def _get_cached_nro_socket_status():
 @app.route('/health', methods=['GET'])
 def health():
     return "OK", 200
+
+@app.route('/favicon.ico', methods=['GET'])
+def favicon():
+    return "", 204
 
 @app.route('/health/detailed', methods=['GET'])
 def health_detailed():
@@ -2677,7 +2682,7 @@ def write_rms_account(username, password="", server_num=0):
     bytes_check = make_rs_bytes("vjcheck", {1: 1})
     bytes_sv = None
     if server_num and int(server_num) > 0:
-        sv_idx = max(0, min(12, int(server_num) - 1))
+        sv_idx = max(0, min(MAX_SERVER_NUM - 1, int(server_num) - 1))
         bytes_sv = make_rs_bytes("vjsvselect", {1: sv_idx})
 
     suite_dirs = get_all_suite_dirs()
@@ -2834,8 +2839,8 @@ def handle_select_server():
     except (ValueError, TypeError):
         server_num = 0
 
-    if server_num < 1 or server_num > 13:
-        return jsonify({"error": "Vui lòng chọn máy chủ hợp lệ (1 - 13)!"}), 400
+    if server_num < 1 or server_num > MAX_SERVER_NUM:
+        return jsonify({"error": f"Vui lòng chọn máy chủ hợp lệ (1 - {MAX_SERVER_NUM})!"}), 400
 
     try:
         # 1. Ghi trực tiếp máy chủ vào tất cả thư mục RMS (vjsvselect.rs)
@@ -2875,9 +2880,9 @@ def handle_quick_login():
     try:
         server_num = int(data.get("server", 0))
     except (ValueError, TypeError):
-        return jsonify({"error": "Máy chủ không hợp lệ (chỉ chấp nhận 0 - 13)!"}), 400
-    if server_num < 0 or server_num > 13:
-        return jsonify({"error": "Máy chủ không hợp lệ (chỉ chấp nhận 0 - 13)!"}), 400
+        return jsonify({"error": f"Máy chủ không hợp lệ (chỉ chấp nhận 0 - {MAX_SERVER_NUM})!"}), 400
+    if server_num < 0 or server_num > MAX_SERVER_NUM:
+        return jsonify({"error": f"Máy chủ không hợp lệ (chỉ chấp nhận 0 - {MAX_SERVER_NUM})!"}), 400
     auto_enter = bool(data.get("auto_enter", True))
     force_restart = bool(data.get("force_restart", False))
 
@@ -3411,7 +3416,7 @@ def handle_profiles():
         server = int(data.get("server", 7))
     except (ValueError, TypeError):
         server = 7
-    if server < 0 or server > 13:
+    if server < 0 or server > MAX_SERVER_NUM:
         server = 7
     label = str(data.get("label", "")).strip()
     fav_map = str(data.get("map", "0")).strip()
@@ -3510,7 +3515,20 @@ def get_logs():
         if os.path.exists(log_path):
             try:
                 with open(log_path, 'r', encoding='utf-8', errors='ignore') as f:
-                    tail = list(collections.deque(f, maxlen=35))
+                    recent = list(collections.deque(f, maxlen=300))
+                if log_path.endswith("emulator.log"):
+                    diag = [l for l in recent if any(tag in l for tag in ("[BRIDGE]", "[WATCHDOG]", "[EMU]", "Exception", "Error"))]
+                    if diag:
+                        log_lines.append("=== BRIDGE & EMU EVENTS ===\n")
+                        log_lines.extend(diag[-35:])
+                        log_lines.append("\n")
+                    noisy_tail = [l for l in recent if "cmd -74" not in l][-25:]
+                    if noisy_tail:
+                        log_lines.append(f"=== {log_path} (tail) ===\n")
+                        log_lines.extend(noisy_tail)
+                        log_lines.append("\n")
+                else:
+                    tail = recent[-25:]
                     if tail:
                         log_lines.append(f"=== {log_path} ===\n")
                         log_lines.extend(tail)
@@ -3520,7 +3538,24 @@ def get_logs():
 
     st = get_bridge_status()
     if st and st.get("bridge_online"):
-        log_lines.append(f"=== GAME BRIDGE LIVE ===\n{json.dumps(st, ensure_ascii=False, indent=2)}\n")
+        compact = {
+            "in_game": st.get("in_game"),
+            "char_name": st.get("char_name"),
+            "server_num": st.get("server_num"),
+            "server_name": st.get("server_name"),
+            "server_host": st.get("server_host"),
+            "server_port": st.get("server_port"),
+            "servers_count": len(st.get("servers") or []),
+            "map_id": st.get("map_id"),
+            "map_name": st.get("map_name"),
+            "zone": st.get("zone"),
+            "cx": st.get("cx"),
+            "cy": st.get("cy"),
+            "xmap_running": st.get("xmap_running"),
+            "target_map": st.get("target_map"),
+            "xmap_debug": st.get("xmap_debug"),
+        }
+        log_lines.append(f"=== GAME BRIDGE LIVE ===\n{json.dumps(compact, ensure_ascii=False, indent=2)}\n")
 
     if not log_lines:
         log_lines = ["[LOG] Chưa có bản ghi log nào được tạo."]

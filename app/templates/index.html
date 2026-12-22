@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="csrf-token" content="{{ csrf_token|default('') }}">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1120'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='900' font-size='14' fill='%2322d3ee'%3ENR%3C/text%3E%3C/svg%3E">
     <title>NRO CYBER CLOUD 24/7 • RGB Edition</title>
     <!-- Tailwind CSS & Font Awesome -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -209,7 +210,7 @@
             </div>
 
             <!-- Header Controls -->
-            <div class="flex items-center gap-1.5 sm:gap-2">
+            <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
                 <!-- Security / Change Credentials -->
                 <button id="btn-open-change-auth" class="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 border border-white/10 hover:border-cyan-500/30 text-xs text-slate-300 flex items-center justify-center font-semibold gap-1.5 transition" title="Quản lý tài khoản & mật khẩu đăng nhập">
                     <i class="fa-solid fa-lock text-[11px] text-cyan-400"></i>
@@ -1729,7 +1730,8 @@
                     }
                     if (elLoc) {
                         const mName = game.map_name && game.map_name !== 'Unknown' ? game.map_name : `Map ${game.map_id ?? '--'}`;
-                        elLoc.textContent = `${mName} [${game.map_id ?? '--'}] • Khu ${game.zone ?? '--'}`;
+                        const svSuffix = game.server_name ? ` • ${game.server_name}` : '';
+                        elLoc.textContent = `${mName} [${game.map_id ?? '--'}] • Khu ${game.zone ?? '--'}${svSuffix}`;
                     }
                     if (elPower) elPower.textContent = fmtNum(game.power);
                     if (elPotential) elPotential.textContent = fmtNum(game.potential);
@@ -1930,17 +1932,27 @@
                             state.rmsAutoPopulated = true;
                         }
 
-                        // Sync live server dropdown labels from active JVM nro.ak list when available
+                        // Sync live server dropdown options (supports all live Teamobi servers, e.g. 22+)
                         if (data.game && Array.isArray(data.game.servers) && data.game.servers.length > 0) {
                             const serverEl = document.getElementById('login-server');
                             if (serverEl) {
-                                data.game.servers.forEach(sv => {
-                                    if (!sv || !sv.num || sv.num < 1 || sv.num > 13 || !sv.name) return;
-                                    const opt = serverEl.querySelector(`option[value="${sv.num}"]`);
-                                    if (opt && opt.textContent !== sv.name) {
+                                const prevVal = serverEl.value;
+                                const validServers = data.game.servers.filter(sv => sv && sv.num >= 1 && sv.num <= 50 && sv.name);
+                                validServers.forEach(sv => {
+                                    const valStr = String(sv.num);
+                                    let opt = serverEl.querySelector(`option[value="${valStr}"]`);
+                                    if (!opt) {
+                                        opt = document.createElement('option');
+                                        opt.value = valStr;
+                                        serverEl.appendChild(opt);
+                                    }
+                                    if (opt.textContent !== sv.name) {
                                         opt.textContent = sv.name;
                                     }
                                 });
+                                if (prevVal && serverEl.querySelector(`option[value="${prevVal}"]`)) {
+                                    serverEl.value = prevVal;
+                                }
                             }
                         }
 
@@ -2823,8 +2835,8 @@
             if (btnSwitchServer) {
                 btnSwitchServer.addEventListener('click', async () => {
                     const sVal = loginServer ? parseInt(loginServer.value, 10) : 0;
-                    if (!sVal || sVal < 1 || sVal > 13) {
-                        showToast("Vui lòng chọn một máy chủ cụ thể (1 - 13)", "amber");
+                    if (!sVal || sVal < 1 || sVal > 50) {
+                        showToast("Vui lòng chọn một máy chủ cụ thể trong danh sách", "amber");
                         if (loginServer) loginServer.focus();
                         return;
                     }

@@ -780,13 +780,13 @@ def test_spacebar_and_input_validation_fixes(app_env, monkeypatch):
     assert client.post("/api/xmap", json={"map": "--5"}).status_code == 400
     assert client.post("/api/xmap", json={"map": "1000"}).status_code == 400
     assert client.post("/api/auto_farm", json={"mode": "invalid_mode"}).status_code == 400
-    assert client.post("/api/quick_login", json={"username": "goku", "server": 14}).status_code == 400
+    assert client.post("/api/quick_login", json={"username": "goku", "server": 51}).status_code == 400
     assert client.post("/api/quick_login", json={"username": "goku", "server": -1}).status_code == 400
     assert client.post("/api/mod_action", json={"cmd": "k999"}).status_code == 400
 
-    # write_rms_account clamps server index safely to 0..12 (Server 1..13)
-    srv.write_rms_account("broly@nro.vn", "pw", server_num=14)
-    assert srv.read_rms_saved_info()["server"] == 13
+    # write_rms_account clamps server index safely to 0..49 (Server 1..50)
+    srv.write_rms_account("broly@nro.vn", "pw", server_num=51)
+    assert srv.read_rms_saved_info()["server"] == 50
 
 
 def test_bridge_call_http_error_json_extraction_and_malformed_json(app_env, monkeypatch):

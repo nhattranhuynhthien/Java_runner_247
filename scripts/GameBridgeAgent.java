@@ -3309,6 +3309,131 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 status.put("mod_" + fName, Boolean.TRUE.equals(val));
             }
 
+            // Read Xmap internal guard flags for live diagnostics
+            try {
+                Map<String, Object> xdbg = new LinkedHashMap<String, Object>();
+                Class<?> cls_f = getGameClass("nro.f");
+                if (cls_f != null) {
+                    Field fE = getTypedField(cls_f, "e", boolean.class);
+                    Field fG = getTypedField(cls_f, "g", boolean.class);
+                    Field fH = getTypedField(cls_f, "h", boolean.class);
+                    Field fL = getTypedField(cls_f, "l", int.class);
+                    Field fC = getTypedField(cls_f, "c", long.class);
+                    Field fB = getTypedField(cls_f, "b", long.class);
+                    Field fMap = getTypedFieldByTypeName(cls_f, "a", "java.util.Hashtable");
+                    int targetId = (fL != null) ? fL.getInt(null) : -1;
+                    if (fE != null) xdbg.put("f_e", fE.getBoolean(null));
+                    if (fG != null) xdbg.put("f_g", fG.getBoolean(null));
+                    if (fH != null) xdbg.put("f_h", fH.getBoolean(null));
+                    xdbg.put("f_l", targetId);
+                    if (fC != null) xdbg.put("f_c_delta", fC.getLong(null) - System.currentTimeMillis());
+                    if (fB != null) xdbg.put("f_b_delta", fB.getLong(null) - System.currentTimeMillis());
+                    if (fMap != null) {
+                        Object tbl = fMap.get(null);
+                        if (tbl instanceof Hashtable) {
+                            Object edges = ((Hashtable) tbl).get(Integer.valueOf(currentMapId));
+                            xdbg.put("edges_count", (edges instanceof Vector) ? ((Vector) edges).size() : 0);
+                            if (edges instanceof Vector) {
+                                Vector ev = (Vector) edges;
+                                List<Integer> nextIds = new ArrayList<Integer>(ev.size());
+                                for (int ei = 0; ei < ev.size(); ei++) {
+                                    Object kObj = ev.elementAt(ei);
+                                    if (kObj != null) {
+                                        Field fBg = getTypedField(kObj.getClass(), "bg", int.class);
+                                        if (fBg != null) nextIds.add(fBg.getInt(kObj));
+                                    }
+                                }
+                                xdbg.put("edge_targets", nextIds);
+                            }
+                        }
+                    }
+                    if (targetId >= 0) {
+                        Method mPath = getTypedMethod(cls_f, "a", true, int[].class, int.class);
+                        if (mPath != null) {
+                            int[] p = (int[]) mPath.invoke(null, targetId);
+                            if (p != null) {
+                                List<Integer> pl = new ArrayList<Integer>(p.length);
+                                for (int pi = 0; pi < p.length; pi++) pl.add(p[pi]);
+                                xdbg.put("path", pl);
+                            } else {
+                                xdbg.put("path", null);
+                            }
+                        }
+                    }
+                }
+                Class<?> clsF = getGameClass("nro.F");
+                if (clsF != null) {
+                    Field fFc = getTypedField(clsF, "c", byte.class);
+                    Field fFy = getTypedField(clsF, "y", byte.class);
+                    Field fFJ = getTypedField(clsF, "J", long.class);
+                    Method mDead = getTypedMethod(clsF, "d", true, boolean.class);
+                    if (fFc != null) xdbg.put("F_c", (int) fFc.getByte(null));
+                    if (fFy != null) xdbg.put("F_y", (int) fFy.getByte(null));
+                    if (fFJ != null) xdbg.put("F_J", fFJ.getLong(null));
+                    if (mDead != null) xdbg.put("F_dead", Boolean.TRUE.equals(mDead.invoke(null)));
+                }
+                Class<?> clsCd = getGameClass("nro.cd");
+                if (clsCd != null) {
+                    Field fCf = getTypedField(clsCd, "cf", boolean.class);
+                    Field fBa = getTypedField(clsCd, "ba", boolean.class);
+                    if (fCf != null) xdbg.put("cd_cf", fCf.getBoolean(null));
+                    if (fBa != null) xdbg.put("cd_ba", fBa.getBoolean(null));
+                }
+                Class<?> clsCi = getGameClass("nro.ci");
+                if (clsCi != null) {
+                    Field fBk = getTypedField(clsCi, "bk", boolean.class);
+                    if (fBk != null) xdbg.put("ci_bk", fBk.getBoolean(null));
+                }
+                Class<?> clsAv = getGameClass("nro.av");
+                if (clsAv != null) {
+                    Field fW = getTypedFieldByTypeName(clsAv, "w", "nro.cS");
+                    if (fW != null) {
+                        Object wObj = fW.get(null);
+                        if (wObj instanceof Vector) {
+                            Vector wv = (Vector) wObj;
+                            xdbg.put("wp_count", wv.size());
+                            List<String> wpNames = new ArrayList<String>(wv.size());
+                            for (int wi = 0; wi < wv.size(); wi++) {
+                                Object wp = wv.elementAt(wi);
+                                if (wp != null) {
+                                    Field fAd = getTypedFieldByTypeName(wp.getClass(), "a", "nro.ad");
+                                    Object ad = (fAd != null) ? fAd.get(wp) : null;
+                                    if (ad != null) {
+                                        Field fName = getTypedField(ad.getClass(), "a", String.class);
+                                        if (fName != null) {
+                                            Object nVal = fName.get(ad);
+                                            if (nVal != null) wpNames.add(String.valueOf(nVal));
+                                        }
+                                    }
+                                }
+                            }
+                            xdbg.put("wp_names", wpNames);
+                        }
+                    }
+                }
+                Class<?> clsCdChar = getGameClass("nro.cd");
+                Object mc = getMyChar();
+                if (clsCdChar != null && mc != null) {
+                    Field fMove = getTypedFieldByTypeName(clsCdChar, "a", "nro.cQ");
+                    if (fMove != null) xdbg.put("has_move_target", fMove.get(mc) != null);
+                }
+                Class<?> clsQ = getGameClass("nro.Q");
+                if (clsQ != null) {
+                    Field fAn = getTypedField(clsQ, "an", boolean.class);
+                    if (fAn != null) xdbg.put("Q_an", fAn.getBoolean(null));
+                }
+                Class<?> clsCr = getGameClass("nro.cr");
+                if (clsCr != null) {
+                    Field fDlg = getTypedFieldByTypeName(clsCr, "a", "nro.bE");
+                    if (fDlg != null) xdbg.put("has_dlg", fDlg.get(null) != null);
+                }
+                status.put("xmap_debug", xdbg);
+            } catch (Throwable t) {
+                Map<String, Object> errMap = new LinkedHashMap<String, Object>();
+                errMap.put("error", String.valueOf(t));
+                status.put("xmap_debug", errMap);
+            }
+
             try {
                 Class<?> clsCt = getGameClass("nro.ct");
                 if (clsCt != null) {
