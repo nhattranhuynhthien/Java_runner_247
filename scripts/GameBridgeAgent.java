@@ -159,6 +159,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile long buyingTdltSinceMs = 0L;
     private static volatile long lastTdltBuyAttemptMs = 0L;
     private static volatile long lastTdltLogMs = 0L;
+    private static volatile boolean autoCleanBag = true;
+    private static volatile boolean cleaningBag = false;
+    private static volatile long cleaningBagSinceMs = 0L;
+    private static volatile long lastCleanAttemptMs = 0L;
+    private static volatile int bagCleanedCount = 0;
+    private static volatile String lastCleanStatus = "";
+    private static volatile boolean farmFallbackActive = false;
+    private static volatile long lastPeaUseMs = 0L;
+    private static volatile long autoPickStuckSinceMs = 0L;
+    private static volatile Thread cleanBagThread = null;
     private static volatile String lastXmapError = "";
     private static volatile String lastLoginError = "";
 
@@ -185,6 +195,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                           ",\"map\":" + autoFarmMap +
                           ",\"zone\":" + autoFarmZone +
                           ",\"mode\":\"" + escapeJson(modeVal) + "\"" +
+                          ",\"auto_clean\":" + autoCleanBag +
                           ",\"updated_at\":" + System.currentTimeMillis() + "}";
             byte[] payload = json.getBytes("UTF-8");
             tmp = new File(f.getAbsolutePath() + ".tmp");
@@ -228,8 +239,14 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             autoFarmZone = extractIntJson(s, "zone", -1);
             String m = extractStrJson(s, "mode", "all");
             autoFarmMode = (m != null && !m.isEmpty()) ? m : "all";
+            if (s.contains("\"auto_clean\":false") || s.contains("\"auto_clean\": false")) {
+                autoCleanBag = false;
+            } else if (s.contains("\"auto_clean\":true") || s.contains("\"auto_clean\": true")) {
+                autoCleanBag = true;
+            }
             System.out.println("[BRIDGE] Loaded persisted AutoFarm state: active=" + autoFarmActive +
-                               ", map=" + autoFarmMap + ", zone=" + autoFarmZone + ", mode=" + autoFarmMode);
+                               ", map=" + autoFarmMap + ", zone=" + autoFarmZone + ", mode=" + autoFarmMode +
+                               ", auto_clean=" + autoCleanBag);
         } catch (Throwable t) {
             System.out.println("[BRIDGE] loadAutoFarmState error: " + t);
         } finally {
@@ -1511,6 +1528,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
             // Case 1: Active TDLT buff already running (tdltMinutes > 0)
             if (tdltMinutes > 0) {
+                farmFallbackActive = false;
                 if (clsCt != null) {
                     Field fCt = getTypedField(clsCt, "cT", boolean.class);
                     if (fCt != null) fCt.setBoolean(null, true);
@@ -1529,6 +1547,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             int itemMins = bagTdlt[1];
 
             if (slot != -1 && itemMins > 0) {
+                farmFallbackActive = false;
                 try {
                     Class<?> clsX = getGameClass("nro.X");
                     if (clsX != null) {
@@ -1546,7 +1565,14 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 return;
             }
 
-            // Case 3: No usable item 521 in bag. Only buy from Santa if ALREADY at Map 5 (never hijack Xmap away from farming map!)
+            // Case 3: No usable item 521 in bag -> automatically fall back to pure farm (up chay):
+            // turn off expired in-game TDLT (cT=false) so it never stalls, and keep Tàn Sát + Tự nhặt + Goback active!
+            farmFallbackActive = true;
+            if (clsCt != null) {
+                Field fCt = getTypedField(clsCt, "cT", boolean.class);
+                if (fCt != null) fCt.setBoolean(null, false);
+            }
+
             Object myChar = getMyChar();
             Class<?> clsCd = getGameClass("nro.cd");
             int totalGems = 0;
@@ -1581,15 +1607,20 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 } catch (Throwable ignored) {}
             }
 
-            // Ensure both in-game cT and Tàn Sát (nro.j.n) are enabled so character attacks mobs immediately on the current map!
+            // Keep Tàn Sát (nro.j.n) + Auto-Pick (nro.i.l) ON for uninterrupted pure farming (up chay)
             Class<?> clsJ = getGameClass("nro.j");
             if (clsJ != null) {
                 Field fN = getTypedField(clsJ, "n", boolean.class);
                 if (fN != null) fN.setBoolean(null, true);
             }
+            Class<?> clsI = getGameClass("nro.i");
+            if (clsI != null) {
+                Field fL = getTypedField(clsI, "l", boolean.class);
+                if (fL != null) fL.setBoolean(null, true);
+            }
             if (now - lastTdltLogMs >= 60000L) {
                 lastTdltLogMs = now;
-                System.out.println("[BRIDGE] TDLT enabled (cT=true, ts=true, slot=" + slot + ", mins=" + itemMins + "); attacking immediately.");
+                System.out.println("[BRIDGE] Out of TDLT (slot=" + slot + ", mins=" + itemMins + "); running pure farm (up chay: ts=true, anhat=true, cT=false).");
             }
         } catch (Throwable t) {
             System.out.println("[BRIDGE] syncInGameTdltState error: " + t);
@@ -3008,6 +3039,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 if (mF != null) mF.invoke(null);
             } catch (Throwable ignored) {}
 
+            // Immediately sync myChar.d so in-game TDLT (nro.ct.cT) also switches off any non-auto skill (e.g. Masenko)
+            syncSelectedSkillToAuto();
+
             System.out.println("[BRIDGE] assignAutoSkill id=" + templateId + " (" + getSkillTemplateName(chosenSkill) + ") mode=" + m + " slot=" + (targetIdx + 1));
             return true;
         } catch (Throwable t) {
@@ -3041,16 +3075,345 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
+    // Keep character's active selected skill (myChar.d) inside the configured Auto Skill list (nro.j.a).
+    // Prevents in-game TDLT (nro.ct.cT) from spamming an unassigned skill (like slot 2 Masenko) when only Demon punch is assigned.
+    private static void syncSelectedSkillToAuto() {
+        try {
+            Class<?> clsJ = getGameClass("nro.j");
+            Class<?> clsCd = getGameClass("nro.cd");
+            Class<?> clsCt = getGameClass("nro.ct");
+            Object myChar = getMyChar();
+            if (clsJ == null || clsCd == null || myChar == null) return;
+
+            Field fAutoA = getTypedField(clsJ, "a", Vector.class);
+            if (fAutoA == null) return;
+            Vector autoSkills = (Vector) fAutoA.get(null);
+            if (autoSkills == null || autoSkills.isEmpty()) return;
+
+            Object firstAuto = null;
+            Field fCharSkill = getTypedFieldByTypeName(clsCd, "d", "nro.ao");
+            Object curSkill = (fCharSkill != null) ? fCharSkill.get(myChar) : null;
+            int curId = getSkillTemplateId(curSkill);
+            boolean curAllowed = false;
+
+            for (int i = 0; i < autoSkills.size(); i++) {
+                Object sk = autoSkills.elementAt(i);
+                if (sk == null) continue;
+                int skId = getSkillTemplateId(sk);
+                if (skId < 0) continue;
+                if (firstAuto == null) firstAuto = sk;
+                if (curId >= 0 && skId == curId) {
+                    curAllowed = true;
+                }
+            }
+
+            if (firstAuto != null && !curAllowed) {
+                boolean switched = false;
+                if (clsCt != null) {
+                    try {
+                        Method mInst = getTypedMethodByReturnName(clsCt, "a", true, "nro.ct");
+                        Object ctInst = (mInst != null) ? mInst.invoke(null) : null;
+                        if (ctInst != null) {
+                            Method mSel = getTypedMethod(clsCt, "b", false, void.class, firstAuto.getClass(), boolean.class);
+                            if (mSel != null) {
+                                mSel.invoke(ctInst, firstAuto, Boolean.TRUE);
+                                switched = true;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                if (fCharSkill != null) {
+                    fCharSkill.set(myChar, firstAuto);
+                }
+                System.out.println("[BRIDGE] Synced selected skill from id=" + curId + " -> " +
+                                   getSkillTemplateName(firstAuto) + " (id=" + getSkillTemplateId(firstAuto) +
+                                   ", viaCt=" + switched + ")");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // Clear stuck Auto-Pick moving flag (nro.i.m) when bag is full, Auto-Pick is off, or stuck > 4.5s
+    // so nro.j.H() (Tàn Sát) is never blocked from attacking or rotating skills.
+    private static void clearStuckAutoPick(int bagFree) {
+        try {
+            Class<?> clsI = getGameClass("nro.i");
+            if (clsI == null) return;
+            Field fIl = getTypedField(clsI, "l", boolean.class);
+            Field fIm = getTypedField(clsI, "m", boolean.class);
+            if (fIm == null) return;
+            boolean movingToItem = fIm.getBoolean(null);
+            boolean autoPickOn = (fIl != null) && fIl.getBoolean(null);
+            if (!movingToItem) {
+                autoPickStuckSinceMs = 0L;
+                return;
+            }
+            long now = System.currentTimeMillis();
+            if (!autoPickOn || bagFree == 0) {
+                fIm.setBoolean(null, false);
+                autoPickStuckSinceMs = 0L;
+                return;
+            }
+            if (autoPickStuckSinceMs == 0L) {
+                autoPickStuckSinceMs = now;
+            } else if (now - autoPickStuckSinceMs >= 4500L) {
+                fIm.setBoolean(null, false);
+                autoPickStuckSinceMs = 0L;
+                System.out.println("[WATCHDOG] Cleared stuck Auto-Pick flag (nro.i.m) after 4.5s");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // Auto-eat Đậu thần (item type 6) when HP < 35% or KI < 25% during auto-farm
+    private static void maybeEatPeaIfNeeded(long hp, long hpMax, long mp, long mpMax) {
+        try {
+            if (hpMax <= 0) return;
+            boolean lowHp = (hp * 100L) / hpMax < 35L;
+            boolean lowMp = (mpMax > 0) && ((mp * 100L) / mpMax < 25L);
+            if (!lowHp && !lowMp) return;
+            long now = System.currentTimeMillis();
+            if (now - lastPeaUseMs < 5000L) return;
+
+            Object myChar = getMyChar();
+            if (myChar == null) return;
+            Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+            Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
+            if (!(rawBag instanceof Object[])) return;
+            Object[] bag = (Object[]) rawBag;
+            int peaSlot = -1;
+            for (int i = 0; i < bag.length; i++) {
+                Object item = bag[i];
+                if (item == null) continue;
+                Field fTpl = getTypedFieldByTypeName(item.getClass(), "a", "nro.cH");
+                Object tpl = (fTpl != null) ? fTpl.get(item) : null;
+                if (tpl == null) continue;
+                Field fType = getTypedField(tpl.getClass(), "aJ", byte.class);
+                if (fType != null && fType.getByte(tpl) == 6) {
+                    peaSlot = i;
+                    break;
+                }
+            }
+            if (peaSlot >= 0) {
+                Class<?> clsX = getGameClass("nro.X");
+                if (clsX != null) {
+                    Method mUse = getTypedMethod(clsX, "k", true, void.class, int.class);
+                    if (mUse != null) {
+                        lastPeaUseMs = now;
+                        mUse.invoke(null, peaSlot);
+                        System.out.println("[WATCHDOG] Auto-used Đậu thần from bag slot " + (peaSlot + 1));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // Ultra-conservative trash filter: only plain mob-drop gear (type 0..4), NEVER SKH, upgraded, SPL, locked, timed, or special items.
+    private static boolean isTrashGearSafeToSell(Object item) {
+        if (item == null) return false;
+        try {
+            Class<?> clsCD = getGameClass("nro.cD");
+            Method isSkhMeth = (clsCD != null) ? getTypedMethod(clsCD, "b", true, boolean.class, clsCD) : null;
+            if (isSkhMeth != null && Boolean.TRUE.equals(isSkhMeth.invoke(null, item))) {
+                return false;
+            }
+            Field fTpl = getTypedFieldByTypeName(item.getClass(), "a", "nro.cH");
+            Object tpl = (fTpl != null) ? fTpl.get(item) : null;
+            if (tpl == null) return false;
+
+            Field fType = getTypedField(tpl.getClass(), "aJ", byte.class);
+            int itemType = (fType != null) ? fType.getByte(tpl) : -1;
+            if (itemType < 0 || itemType > 4) return false; // Only Áo(0), Quần(1), Găng(2), Giày(3), Rada(4)
+
+            Field fName = getTypedField(tpl.getClass(), "b", String.class);
+            String nameLower = (fName != null && fName.get(tpl) != null)
+                ? String.valueOf(fName.get(tpl)).toLowerCase(Locale.ROOT) : "";
+            String[] keepWords = new String[]{
+                "vip", "noel", "tết", "tet", "thần", "than", "hủy diệt", "huy diet",
+                "cải trang", "cai trang", "pet", "vệ tinh", "ngọc", "đậu", "capsule",
+                "tự động", "bông tai", "giáp tập", "lưỡng long", "đại thiên"
+            };
+            for (int i = 0; i < keepWords.length; i++) {
+                if (nameLower.contains(keepWords[i])) return false;
+            }
+
+            Field fOpts = getTypedFieldByTypeName(item.getClass(), "b", "nro.cF[]");
+            Object rawOpts = (fOpts != null) ? fOpts.get(item) : null;
+            if (rawOpts instanceof Object[]) {
+                Object[] opts = (Object[]) rawOpts;
+                for (int j = 0; j < opts.length; j++) {
+                    Object opt = opts[j];
+                    if (opt == null) continue;
+                    Field fOptTpl = getTypedFieldByTypeName(opt.getClass(), "a", "nro.cG");
+                    Object optTpl = (fOptTpl != null) ? fOptTpl.get(opt) : null;
+                    if (optTpl == null) continue;
+                    Field fHq = getTypedField(optTpl.getClass(), "hQ", int.class);
+                    int optId = (fHq != null) ? fHq.getInt(optTpl) : -1;
+                    // Never sell SKH (127..144), untradeable (30), upgraded (72), timed (93), SPL (102/107)
+                    if ((optId >= 127 && optId <= 144) || optId == 30 || optId == 72 || optId == 93 || optId == 102 || optId == 107) {
+                        return false;
+                    }
+                    Field fOptName = getTypedField(optTpl.getClass(), "b", String.class);
+                    String optLower = (fOptName != null && fOptName.get(optTpl) != null)
+                        ? String.valueOf(fOptName.get(optTpl)).toLowerCase(Locale.ROOT) : "";
+                    if (optLower.contains("không giao dịch") || optLower.contains("hạn sử dụng") ||
+                        optLower.contains("sao pha lê") || optLower.contains("kích hoạt") ||
+                        optLower.contains("cấp độ") || optLower.contains("spl")) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static List<Integer> findTrashSlotsInBag() {
+        List<Integer> slots = new ArrayList<Integer>();
+        try {
+            Object myChar = getMyChar();
+            if (myChar == null) return slots;
+            Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+            Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
+            if (!(rawBag instanceof Object[])) return slots;
+            Object[] bag = (Object[]) rawBag;
+            for (int i = 0; i < bag.length; i++) {
+                if (bag[i] != null && isTrashGearSafeToSell(bag[i])) {
+                    slots.add(Integer.valueOf(i));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return slots;
+    }
+
+    public static synchronized boolean startCleanBagWorker(final boolean manual) {
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 35000L)) {
+            lastCleanStatus = "Đang dọn đồ rác...";
+            return true;
+        }
+        final List<Integer> initialTrash = findTrashSlotsInBag();
+        if (initialTrash.isEmpty()) {
+            lastCleanStatus = "Không có đồ rác thường (không phải SKH) để dọn.";
+            return false;
+        }
+        cleaningBag = true;
+        cleaningBagSinceMs = System.currentTimeMillis();
+        lastCleanAttemptMs = cleaningBagSinceMs;
+        lastCleanStatus = "Đang chuẩn bị dọn " + initialTrash.size() + " món đồ rác...";
+
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                int sold = 0;
+                try {
+                    Object myChar = getMyChar();
+                    if (myChar == null) {
+                        lastCleanStatus = "Chưa vào game.";
+                        return;
+                    }
+                    // Home village map: Trái Đất(0)->0, Namếc(1)->7, Xayda(2)->14 (myChar.hH * 7)
+                    int gender = 0;
+                    Field fGender = getTypedField(myChar.getClass(), "hH", int.class);
+                    if (fGender != null) {
+                        int g = fGender.getInt(myChar);
+                        if (g >= 0 && g <= 2) gender = g;
+                    }
+                    int homeMap = gender * 7;
+
+                    Class<?> clsAv = getGameClass("nro.av");
+                    Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
+                    int curMap = (fH != null) ? fH.getInt(null) : -1;
+
+                    pauseAutoForTravel(homeMap);
+                    if (curMap != homeMap) {
+                        lastCleanStatus = "Đang bay về làng (Map " + homeMap + ") để bán " + initialTrash.size() + " món rác...";
+                        travelToMap(homeMap);
+                        long deadline = System.currentTimeMillis() + 18000L;
+                        while (running && System.currentTimeMillis() < deadline) {
+                            Thread.sleep(600);
+                            curMap = (fH != null) ? fH.getInt(null) : -1;
+                            if (curMap == homeMap) break;
+                        }
+                    }
+
+                    if (curMap != homeMap) {
+                        lastCleanStatus = "Chưa về được làng (Map " + homeMap + ") để bán rác.";
+                        System.out.println("[CLEAN_BAG] Timed out flying to home map " + homeMap);
+                        return;
+                    }
+
+                    // Wait briefly for map NPCs to settle
+                    Thread.sleep(800);
+
+                    Class<?> clsAm = getGameClass("nro.am");
+                    Method mAmA = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
+                    Object amInst = (mAmA != null) ? mAmA.invoke(null) : null;
+                    Method mSell = (clsAm != null) ? getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class) : null;
+                    if (amInst == null || mSell == null) {
+                        lastCleanStatus = "Không tìm thấy hàm bán vật phẩm (nro.am.a).";
+                        return;
+                    }
+
+                    Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+                    Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
+                    if (!(rawBag instanceof Object[])) return;
+                    Object[] bag = (Object[]) rawBag;
+
+                    // Re-verify descending order so indexes remain exact
+                    List<Integer> slotsNow = findTrashSlotsInBag();
+                    for (int i = slotsNow.size() - 1; i >= 0 && running; i--) {
+                        int slot = slotsNow.get(i).intValue();
+                        if (slot < 0 || slot >= bag.length) continue;
+                        Object item = bag[slot];
+                        if (item == null || !isTrashGearSafeToSell(item)) continue;
+                        mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
+                        Thread.sleep(220);
+                        mSell.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
+                        sold++;
+                        bagCleanedCount++;
+                        Thread.sleep(320);
+                    }
+                    lastCleanStatus = "Đã dọn " + sold + " món đồ rác tại làng (Map " + homeMap + ").";
+                    System.out.println("[CLEAN_BAG] Sold " + sold + " safe trash item(s) at home map " + homeMap + " (manual=" + manual + ")");
+                } catch (Throwable ex) {
+                    lastCleanStatus = "Lỗi dọn rương: " + ex.getMessage();
+                    System.out.println("[CLEAN_BAG] error: " + ex);
+                } finally {
+                    cleaningBag = false;
+                    cleaningBagSinceMs = 0L;
+                    lastWatchdogTravelMs = 0L; // Let watchdog immediately fly back to autoFarmMap
+                }
+            }
+        }, "NRO-CleanBag-Worker");
+        t.setDaemon(true);
+        cleanBagThread = t;
+        t.start();
+        return true;
+    }
+
     // Apply the requested farming mode ("all", "tdlt", or "ts") immediately
     public static void applyFarmModeFlags(String mode) {
         setModFlag("gb", true);
+        setModFlag("anhat", true);
+        setModFlag("xdh", true);
+        setModFlag("checklag", true);
+        setModFlag("alogin", true);
+        setModFlag("sz", true);
+        // Let our safer trash-only cleaner handle bag cleanup instead of blind built-in locdo racing with watchdog
+        setModFlag("locdo", !autoCleanBag);
+        try {
+            Class<?> clsF = getGameClass("nro.F");
+            if (clsF != null) {
+                Field fAm = getTypedField(clsF, "aM", int.class);
+                if (fAm != null && fAm.getInt(null) < 2) fAm.setInt(null, 2);
+            }
+        } catch (Throwable ignored) {}
         updateGobackTarget(autoFarmMap, autoFarmZone);
         if ("ts".equalsIgnoreCase(mode)) {
+            farmFallbackActive = false;
             setModFlag("tdlt", false);
             setModFlag("ts", true);
         } else if ("tdlt".equalsIgnoreCase(mode)) {
-            setModFlag("ts", false);
             setModFlag("tdlt", true);
+            setModFlag("ts", farmFallbackActive);
         } else {
             setModFlag("tdlt", true);
             setModFlag("ts", true);
@@ -3118,8 +3481,41 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 setModFlag("sz", true);
                 setModFlag("checklag", true);
 
-                // Ensure at least one auto-attack skill is present without overwriting user-selected skills or spamming RMS disk writes
+                // Respect active bag-cleaning trip so watchdog never pulls the character back mid-sale
+                if (cleaningBag) {
+                    if (System.currentTimeMillis() - cleaningBagSinceMs < 35000L) {
+                        continue;
+                    }
+                    cleaningBag = false;
+                    cleaningBagSinceMs = 0L;
+                }
+
+                // Ensure at least one auto-attack skill is present, keep selected skill (myChar.d) inside autoSkills,
+                // and unstick Auto-Pick (nro.i.m) when bag is full so Tàn Sát (nro.j.H) never freezes!
                 ensureAutoSkillConfigured();
+                syncSelectedSkillToAuto();
+                int curBagFree = (st.get("bag_free") instanceof Number) ? ((Number) st.get("bag_free")).intValue() : -1;
+                clearStuckAutoPick(curBagFree);
+
+                // Auto-eat Đậu thần when HP < 35% or KI < 25%
+                long curHp = (st.get("hp") instanceof Number) ? ((Number) st.get("hp")).longValue() : 0L;
+                long curHpMax = (st.get("hp_max") instanceof Number) ? ((Number) st.get("hp_max")).longValue() : 0L;
+                long curMp = (st.get("mp") instanceof Number) ? ((Number) st.get("mp")).longValue() : 0L;
+                long curMpMax = (st.get("mp_max") instanceof Number) ? ((Number) st.get("mp_max")).longValue() : 0L;
+                maybeEatPeaIfNeeded(curHp, curHpMax, curMp, curMpMax);
+
+                // Auto-clean plain mob-drop trash gear when bag has <= 2 free slots so SKH can always be picked up
+                if (autoCleanBag && curBagFree >= 0 && curBagFree <= 2) {
+                    long nowClean = System.currentTimeMillis();
+                    if (nowClean - lastCleanAttemptMs >= 45000L) {
+                        List<Integer> trash = findTrashSlotsInBag();
+                        if (!trash.isEmpty()) {
+                            System.out.println("[WATCHDOG] Bag almost full (free=" + curBagFree + "); auto-cleaning " + trash.size() + " safe trash item(s)...");
+                            startCleanBagWorker(false);
+                            continue;
+                        }
+                    }
+                }
 
                 // If currently flying to Map 5 (Đảo Kame) to auto-buy TDLT from Santa, bound wait to 20s max
                 Class<?> clsP = getGameClass("nro.p");
@@ -3580,6 +3976,24 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         System.out.println("[BRIDGE] Error reading character skills: " + t);
                     }
                     status.put("skills", skillList);
+
+                    // Expose currently selected skill (myChar.d) so UI can confirm exact skill in use
+                    try {
+                        Field fCharSk = getTypedFieldByTypeName(cCls, "d", "nro.ao");
+                        Object selSk = (fCharSk != null) ? fCharSk.get(charObj) : null;
+                        status.put("selected_skill_id", selSk != null ? getSkillTemplateId(selSk) : -1);
+                        status.put("selected_skill_name", selSk != null ? getSkillTemplateName(selSk) : "");
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> clsI = getGameClass("nro.i");
+                        Field fIm = (clsI != null) ? getTypedField(clsI, "m", boolean.class) : null;
+                        status.put("auto_pick_stuck", (fIm != null) && fIm.getBoolean(null));
+                    } catch (Throwable ignored) {}
+                    status.put("farm_fallback_active", farmFallbackActive);
+                    status.put("auto_clean_bag", autoCleanBag);
+                    status.put("cleaning_bag", cleaningBag);
+                    status.put("bag_cleaned_count", bagCleanedCount);
+                    status.put("last_clean_status", lastCleanStatus != null ? lastCleanStatus : "");
                 }
             }
         } catch (Throwable t) {
@@ -4238,6 +4652,20 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                 jsonResp = "{\"status\": \"error\", \"error\": \"Invalid skill id or slot\"}";
                             }
                         }
+                    } else if (path.equals("/api/game/clean_bag")) {
+                        boolean started = startCleanBagWorker(true);
+                        if (started) {
+                            jsonResp = "{\"status\": \"ok\", \"cleaning\": true, \"message\": \"" + escapeJson(lastCleanStatus) + "\"}";
+                        } else {
+                            jsonResp = "{\"status\": \"empty\", \"cleaning\": false, \"message\": \"" + escapeJson(lastCleanStatus) + "\"}";
+                        }
+                    } else if (path.equals("/api/game/set_auto_clean")) {
+                        String enStr = params.get("enabled");
+                        boolean enabled = !"false".equalsIgnoreCase(enStr) && !"0".equals(enStr);
+                        autoCleanBag = enabled;
+                        saveAutoFarmState();
+                        setModFlag("locdo", !enabled && autoFarmActive);
+                        jsonResp = "{\"status\": \"ok\", \"auto_clean_bag\": " + autoCleanBag + "}";
                     } else if (path.equals("/api/game/auto_farm")) {
                         // Batch auto farm sequence with smart map travel & persistent 24/7 state
                         final String mapStr = params.get("map");
@@ -4269,8 +4697,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                 farmThread.interrupt();
                             }
 
-                            // Configure punch skill immediately
-                            configurePunchSkill();
+                            // Ensure at least one auto-attack skill without wiping user-selected multi-skill list
+                            ensureAutoSkillConfigured();
+                            syncSelectedSkillToAuto();
 
                             // Check if we need to travel to another map first
                             Map<String, Object> curStat = getStatus();

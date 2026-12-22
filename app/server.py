@@ -2256,6 +2256,38 @@ def handle_assign_skill():
             err_msg = "GameBridge đang khởi động. Vui lòng bấm lại sau 2 giây..."
         return jsonify({"error": f"GameBridge chưa sẵn sàng: {err_msg}"}), 503
 
+@app.route('/api/clean_bag', methods=['POST'])
+def handle_clean_bag():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/clean_bag"
+        res_data = bridge_call(url, timeout=4.0, retries=2)
+        if not isinstance(res_data, dict):
+            return jsonify({"error": "Không nhận được phản hồi từ GameBridge."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
+@app.route('/api/auto_clean', methods=['POST'])
+def handle_auto_clean():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    enabled = bool(data.get("enabled", True))
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/set_auto_clean?enabled={'true' if enabled else 'false'}"
+        res_data = bridge_call(url, timeout=3.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": "Không cập nhật được chế độ tự dọn đồ rác."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
 @app.route('/api/auto_farm', methods=['POST'])
 def handle_auto_farm():
     """

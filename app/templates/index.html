@@ -632,16 +632,16 @@
                 <!-- Tab Switcher: Hành trang / Rương đồ -->
                 <div class="grid grid-cols-2 gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-white/10" role="tablist" aria-label="Chọn kho đồ">
                     <button type="button" id="tab-inv-bag" role="tab" aria-selected="true"
-                        class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 transition active:scale-95">
-                        <i class="fa-solid fa-briefcase text-[10px]"></i>
+                        class="flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95">
+                        <i class="fa-solid fa-briefcase text-[9px] shrink-0"></i>
                         <span>Hành trang</span>
-                        <span id="badge-inv-bag" class="px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-300 border border-white/10">--</span>
+                        <span id="badge-inv-bag" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-300 border border-white/10 shrink-0">--</span>
                     </button>
                     <button type="button" id="tab-inv-box" role="tab" aria-selected="false"
-                        class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-slate-200 border border-transparent transition active:scale-95">
-                        <i class="fa-solid fa-vault text-[10px]"></i>
+                        class="flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95">
+                        <i class="fa-solid fa-vault text-[9px] shrink-0"></i>
                         <span>Rương đồ</span>
-                        <span id="badge-inv-box" class="px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10">--</span>
+                        <span id="badge-inv-box" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0">--</span>
                     </button>
                 </div>
 
@@ -658,6 +658,17 @@
                         <i class="fa-solid fa-triangle-exclamation text-[10px] shrink-0"></i>
                         <span id="inv-alert-text"></span>
                     </div>
+                    <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
+                        <label class="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer select-none hover:text-white" title="Khi hành trang còn <= 2 ô trống, tự bay về làng bán đồ rác thường (không bán SKH/đồ quý/đậu/ngọc)">
+                            <input type="checkbox" id="inv-auto-clean" checked class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
+                            <span>Tự dọn rác giữ chỗ SKH</span>
+                        </label>
+                        <button type="button" id="btn-clean-bag" class="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 text-rose-300 border border-rose-500/30 text-[10px] font-bold whitespace-nowrap transition active:scale-95 flex items-center gap-1" title="Về làng bán ngay các món đồ rác thường (type 0..4, không phải SKH/đồ nâng cấp/đồ khóa)">
+                            <i class="fa-solid fa-trash-can text-[9px]"></i>
+                            <span>Dọn rác</span>
+                        </button>
+                    </div>
+                    <div id="inv-clean-status" class="hidden text-[9px] font-mono text-slate-400 leading-snug"></div>
                 </div>
 
                 <!-- Search & Filter Controls -->
@@ -1775,11 +1786,11 @@
                     tabBag.setAttribute('aria-selected', isBag ? 'true' : 'false');
                     tabBox.setAttribute('aria-selected', isBag ? 'false' : 'true');
                     tabBag.className = isBag
-                        ? 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 transition active:scale-95'
-                        : 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-slate-200 border border-transparent transition active:scale-95';
+                        ? 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95'
+                        : 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95';
                     tabBox.className = !isBag
-                        ? 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 transition active:scale-95'
-                        : 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-slate-200 border border-transparent transition active:scale-95';
+                        ? 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95'
+                        : 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95';
                 }
                 if (btnAll && btnSkh) {
                     const isSkhOnly = state.invFilter === 'skh';
@@ -1834,6 +1845,32 @@
 
                 const skhCountInTab = items.reduce((acc, it) => acc + (it && it.is_skh ? 1 : 0), 0);
                 if (skhSummary) skhSummary.textContent = `SKH: ${skhCountInTab}`;
+
+                // Sync auto-clean toggle & status message
+                const autoCleanChk = document.getElementById('inv-auto-clean');
+                const cleanBtn = document.getElementById('btn-clean-bag');
+                const cleanStatus = document.getElementById('inv-clean-status');
+                if (autoCleanChk && typeof game.auto_clean_bag === 'boolean') {
+                    autoCleanChk.checked = game.auto_clean_bag;
+                }
+                if (cleanBtn) {
+                    cleanBtn.disabled = Boolean(game.cleaning_bag);
+                    cleanBtn.classList.toggle('opacity-60', Boolean(game.cleaning_bag));
+                }
+                if (cleanStatus) {
+                    const msg = (game.last_clean_status || '').trim();
+                    if (msg || game.cleaning_bag) {
+                        cleanStatus.classList.remove('hidden');
+                        cleanStatus.textContent = game.cleaning_bag
+                            ? (msg || 'Đang bay về làng dọn đồ rác...')
+                            : `${msg}${game.bag_cleaned_count > 0 ? ` (Đã dọn tổng: ${game.bag_cleaned_count})` : ''}`;
+                        cleanStatus.className = game.cleaning_bag
+                            ? 'text-[9px] font-mono text-cyan-300 leading-snug'
+                            : 'text-[9px] font-mono text-slate-400 leading-snug';
+                    } else {
+                        cleanStatus.classList.add('hidden');
+                    }
+                }
 
                 if (!synced) {
                     if (pill) {
@@ -2066,6 +2103,42 @@
                         if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     });
                 }
+                const autoCleanChk = document.getElementById('inv-auto-clean');
+                if (autoCleanChk) {
+                    autoCleanChk.addEventListener('change', async () => {
+                        const enabled = Boolean(autoCleanChk.checked);
+                        const res = await apiFetch('/api/auto_clean', {
+                            method: 'POST',
+                            body: { enabled },
+                            timeoutMs: 8000
+                        });
+                        if (res.ok && res.data && res.data.status === 'ok') {
+                            showToast(enabled ? 'Đã bật tự dọn đồ rác khi gần đầy.' : 'Đã tắt tự dọn đồ rác.', enabled ? 'emerald' : 'slate');
+                            fetchStatus();
+                        } else {
+                            autoCleanChk.checked = !enabled;
+                            showToast(res.error || 'Không cập nhật được Tự dọn rác.', 'rose');
+                        }
+                    });
+                }
+                const btnCleanBag = document.getElementById('btn-clean-bag');
+                if (btnCleanBag) {
+                    btnCleanBag.addEventListener('click', async () => {
+                        btnCleanBag.disabled = true;
+                        const res = await apiFetch('/api/clean_bag', {
+                            method: 'POST',
+                            body: {},
+                            timeoutMs: 10000
+                        });
+                        btnCleanBag.disabled = false;
+                        if (res.ok && res.data) {
+                            showToast(res.data.message || 'Đã gửi lệnh dọn đồ rác.', res.data.cleaning ? 'cyan' : 'amber');
+                            fetchStatus();
+                        } else {
+                            showToast(res.error || 'Không thể dọn đồ rác lúc này.', 'rose');
+                        }
+                    });
+                }
             })();
 
             // Update Live Character Telemetry, Mod State Badges & SKH Equipment List (XSS-safe DOM API)
@@ -2133,8 +2206,14 @@
 
                 // Watchdog 24/7 badge
                 if (badgeWd) {
-                    if (game.autofarm_active) {
-                        badgeWd.textContent = '⚡ Auto 24/7: ĐANG BẬT';
+                    if (game.cleaning_bag) {
+                        badgeWd.textContent = 'Đang dọn rác...';
+                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40';
+                    } else if (game.autofarm_active && game.farm_fallback_active) {
+                        badgeWd.textContent = 'Up chay (Hết TDLT)';
+                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40';
+                    } else if (game.autofarm_active) {
+                        badgeWd.textContent = 'Auto 24/7: ĐANG BẬT';
                         badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
                     } else {
                         badgeWd.textContent = 'Watchdog: Chờ';
@@ -2203,15 +2282,32 @@
                         } else {
                             const frag = document.createDocumentFragment();
 
-                            // Current Auto Skill summary row
+                            // Current Auto Skill & selected skill summary row
+                            const autoIds = Array.isArray(game.auto_skill_ids) ? game.auto_skill_ids.map(Number) : [];
+                            const selName = (game.selected_skill_name || '').trim();
+                            const selId = Number(game.selected_skill_id ?? -1);
+                            const selMismatch = selId >= 0 && autoIds.length > 0 && !autoIds.includes(selId);
+
                             const autoBar = document.createElement('div');
-                            autoBar.className = 'flex items-center justify-between gap-2 bg-emerald-950/35 border border-emerald-500/25 rounded px-2 py-1 mb-1 text-[10px]';
+                            autoBar.className = selMismatch
+                                ? 'flex flex-col gap-0.5 bg-amber-950/35 border border-amber-500/35 rounded px-2 py-1 mb-1 text-[10px]'
+                                : 'flex flex-col gap-0.5 bg-emerald-950/35 border border-emerald-500/25 rounded px-2 py-1 mb-1 text-[10px]';
                             const autoLabel = document.createElement('span');
                             autoLabel.className = 'text-emerald-300 font-semibold truncate';
                             autoLabel.textContent = autoNames.length > 0
                                 ? `Auto hiện tại: ${autoNames.join(' • ')}`
                                 : 'Auto hiện tại: Chưa gán chiêu nào';
                             autoBar.appendChild(autoLabel);
+                            if (selName) {
+                                const selLabel = document.createElement('span');
+                                selLabel.className = selMismatch
+                                    ? 'text-amber-300 text-[9px] truncate'
+                                    : 'text-slate-300 text-[9px] truncate';
+                                selLabel.textContent = selMismatch
+                                    ? `Đang chọn: ${selName} (đang đồng bộ lại về Auto)`
+                                    : `Đang chọn: ${selName}${game.auto_pick_stuck ? ' • Auto-Pick đang kẹt' : ''}`;
+                                autoBar.appendChild(selLabel);
+                            }
                             frag.appendChild(autoBar);
 
                             validSkills.forEach(sk => {
