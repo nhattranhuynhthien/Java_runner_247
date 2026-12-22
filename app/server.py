@@ -175,7 +175,7 @@ def _grab_game_frame_rgb():
 
     try:
         req = urllib.request.Request("http://127.0.0.1:28888/api/game/screenshot", headers={"User-Agent": "NRO-Server"})
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
             if resp.status == 200:
                 data = resp.read()
                 if data and len(data) > 200:
@@ -1002,7 +1002,7 @@ def capture_game_screenshot_bytes(quality=55, fmt='jpeg'):
     # Direct JVM Canvas Framebuffer Screenshot from GameBridgeAgent (used when X11 is black or unavailable)
     try:
         req = urllib.request.Request("http://127.0.0.1:28888/api/game/screenshot", headers={"User-Agent": "NRO-Server"})
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
             if resp.status == 200:
                 data = resp.read()
                 if data and len(data) > 200:
@@ -2083,7 +2083,7 @@ def get_bridge_status():
     """Lấy trạng thái game thời gian thực từ JVM Bridge."""
     try:
         req = urllib.request.Request("http://127.0.0.1:28888/api/game/status", headers={"User-Agent": "NRO-Server"})
-        with urllib.request.urlopen(req, timeout=1.0) as resp:
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
             if resp.status == 200:
                 parsed = json.loads(resp.read().decode('utf-8'))
                 if isinstance(parsed, dict):

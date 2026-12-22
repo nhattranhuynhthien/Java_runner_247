@@ -181,7 +181,7 @@
 
     <!-- Header bar -->
     <header class="bg-slate-950/90 backdrop-blur-md border-b border-cyan-500/20 px-3 py-2.5 sticky top-0 z-40 shadow-lg shadow-black/50">
-        <div class="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
+        <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
             <!-- Brand & Status -->
             <div class="flex items-center gap-3">
                 <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-cyan-500 via-indigo-600 to-fuchsia-500 p-[1.5px] shadow-md shadow-cyan-500/30">
@@ -250,7 +250,7 @@
     </header>
 
     <!-- Main Workspace -->
-    <main class="flex-1 max-w-5xl mx-auto w-full p-2 sm:p-4 flex flex-col items-center">
+    <main class="flex-1 max-w-7xl mx-auto w-full p-2 sm:p-4 flex flex-col items-center">
         
         <!-- Default Credentials Alert Banner -->
         <div id="default-pin-warning" class="hidden w-full max-w-xl mb-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs flex items-center justify-between gap-3 shadow-lg backdrop-blur">
@@ -271,10 +271,10 @@
             </button>
         </div>
 
-        <div class="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 sm:gap-6">
+        <div class="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 xl:gap-5">
             
             <!-- LEFT: Screen & Immediate Quick Tools -->
-            <div class="flex flex-col items-center gap-2.5">
+            <div class="w-full max-w-[340px] lg:w-[296px] xl:w-[320px] shrink-0 flex flex-col items-center gap-2.5">
                 <!-- Screen Frame -->
                 <div class="screen-wrapper" id="screen-container">
                     <canvas id="screen-canvas" width="240" height="360" aria-label="DragonBoy Canvas"></canvas>
@@ -617,8 +617,87 @@
 
             </div>
 
+            <!-- MIDDLE: Inventory & Storage Chest Panel (Right Next to Game Screen) -->
+            <section id="panel-inventory" class="w-full max-w-[340px] lg:w-[296px] xl:w-[340px] shrink-0 cyber-card p-3.5 flex flex-col gap-2.5 shadow-xl" aria-label="Hành trang và rương đồ">
+                <div class="flex items-center justify-between gap-2 border-b border-white/5 pb-2">
+                    <span class="flex items-center gap-1.5 text-xs font-cyber font-bold text-slate-200 tracking-wide">
+                        <i class="fa-solid fa-box-archive text-cyan-400 text-[11px]"></i>
+                        <span>KHO ĐỒ</span>
+                    </span>
+                    <span id="inv-status-pill" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap">
+                        Chờ game
+                    </span>
+                </div>
+
+                <!-- Tab Switcher: Hành trang / Rương đồ -->
+                <div class="grid grid-cols-2 gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-white/10" role="tablist" aria-label="Chọn kho đồ">
+                    <button type="button" id="tab-inv-bag" role="tab" aria-selected="true"
+                        class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 transition active:scale-95">
+                        <i class="fa-solid fa-briefcase text-[10px]"></i>
+                        <span>Hành trang</span>
+                        <span id="badge-inv-bag" class="px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-300 border border-white/10">--</span>
+                    </button>
+                    <button type="button" id="tab-inv-box" role="tab" aria-selected="false"
+                        class="flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-slate-200 border border-transparent transition active:scale-95">
+                        <i class="fa-solid fa-vault text-[10px]"></i>
+                        <span>Rương đồ</span>
+                        <span id="badge-inv-box" class="px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10">--</span>
+                    </button>
+                </div>
+
+                <!-- Capacity Bar & Fullness Alert -->
+                <div class="bg-slate-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col gap-1.5">
+                    <div class="flex items-center justify-between text-[10px] font-mono">
+                        <span id="inv-cap-label" class="text-slate-300 font-semibold">Đã dùng: -- / -- ô</span>
+                        <span id="inv-cap-free" class="text-slate-400">Trống: -- ô</span>
+                    </div>
+                    <div class="w-full h-2 rounded-full bg-slate-900 border border-white/5 overflow-hidden">
+                        <div id="inv-progress-bar" class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: 0%;"></div>
+                    </div>
+                    <div id="inv-alert-banner" class="hidden flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border">
+                        <i class="fa-solid fa-triangle-exclamation text-[10px] shrink-0"></i>
+                        <span id="inv-alert-text"></span>
+                    </div>
+                </div>
+
+                <!-- Search & Filter Controls -->
+                <div class="flex flex-col gap-1.5">
+                    <div class="flex items-center gap-1.5">
+                        <div class="relative flex-1 min-w-0">
+                            <i class="fa-solid fa-magnifying-glass text-[9px] text-slate-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"></i>
+                            <input type="text" id="inv-search" placeholder="Tìm tên vật phẩm..." autocomplete="off"
+                                class="w-full bg-slate-950 border border-white/10 rounded-lg pl-6 pr-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono">
+                        </div>
+                        <button type="button" id="inv-filter-all" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95">
+                            Tất cả
+                        </button>
+                        <button type="button" id="inv-filter-skh" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-amber-300 whitespace-nowrap transition active:scale-95">
+                            SKH
+                        </button>
+                    </div>
+                    <div class="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+                        <label class="flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-200">
+                            <input type="checkbox" id="inv-show-empty" class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
+                            <span>Hiện ô trống</span>
+                        </label>
+                        <span id="inv-skh-summary" class="font-mono text-amber-300/90">SKH: 0</span>
+                    </div>
+                </div>
+
+                <!-- Item List -->
+                <div id="inv-item-list" class="bg-slate-950/80 border border-white/10 rounded-xl p-2 max-h-[420px] min-h-[220px] overflow-y-auto flex flex-col gap-1 text-[11px] font-mono">
+                    <span class="text-slate-500 p-1">Chưa kết nối GameBridge.</span>
+                </div>
+
+                <!-- Footer -->
+                <div class="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-white/5">
+                    <span id="inv-footer-count">0 vật phẩm</span>
+                    <span id="inv-footer-gold">Vàng: --</span>
+                </div>
+            </section>
+
             <!-- RIGHT COLUMN: Ergonomic J2ME Keypad + Live Telemetry & SKH Tracker -->
-            <div class="w-full max-w-[288px] sm:max-w-[320px] flex flex-col gap-3">
+            <div class="w-full max-w-[340px] lg:w-[288px] xl:w-[310px] shrink-0 flex flex-col gap-3">
                 <div class="w-full cyber-card p-3.5 flex flex-col gap-3 shadow-lg">
                 <div class="flex items-center justify-between border-b border-white/5 pb-2">
                     <span class="text-xs font-cyber font-bold text-slate-200 flex items-center gap-1.5 tracking-wide">
@@ -725,7 +804,7 @@
                                 <div class="text-slate-500">HP / KI</div>
                                 <div id="stat-hp-mp" class="text-rose-300 font-bold truncate">--</div>
                             </div>
-                            <div class="bg-slate-900/90 rounded-lg px-2 py-1 border border-white/5">
+                            <div class="bg-slate-900/90 rounded-lg px-2 py-1 border border-white/5 cursor-pointer hover:border-cyan-500/40 transition" id="card-stat-bag" title="Bấm để xem chi tiết hành trang">
                                 <div class="text-slate-500">Hành trang</div>
                                 <div id="stat-bag" class="text-slate-200 font-bold truncate">--</div>
                             </div>
@@ -1023,7 +1102,12 @@
                 pendingWsBlob: null,
                 isRenderingWsFrame: false,
                 canvasPointerDown: false,
-                httpDragPending: false
+                httpDragPending: false,
+                invTab: 'bag',
+                invFilter: 'all',
+                invSearch: '',
+                invShowEmpty: false,
+                lastGameStatus: null
             };
 
             // Core DOM Elements
@@ -1649,8 +1733,345 @@
                 container.replaceChildren(span);
             }
 
+            // Render Inventory & Storage Chest tab panel (XSS-safe DOM API)
+            function setInvBadgeTone(el, used, total, synced) {
+                if (!el) return;
+                if (!synced || total <= 0) {
+                    el.textContent = '--';
+                    el.className = 'px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10';
+                    return;
+                }
+                const free = Math.max(0, total - used);
+                el.textContent = `${used}/${total}`;
+                if (free === 0) {
+                    el.className = 'px-1.5 py-0.2 rounded bg-rose-950 text-[9px] font-mono font-bold text-rose-300 border border-rose-500/50';
+                } else if (free <= 3) {
+                    el.className = 'px-1.5 py-0.2 rounded bg-amber-950 text-[9px] font-mono font-bold text-amber-300 border border-amber-500/50';
+                } else {
+                    el.className = 'px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-emerald-300 border border-emerald-500/30';
+                }
+            }
+
+            function renderInventoryPanel(game) {
+                const pill = document.getElementById('inv-status-pill');
+                const tabBag = document.getElementById('tab-inv-bag');
+                const tabBox = document.getElementById('tab-inv-box');
+                const badgeBag = document.getElementById('badge-inv-bag');
+                const badgeBox = document.getElementById('badge-inv-box');
+                const capLabel = document.getElementById('inv-cap-label');
+                const capFree = document.getElementById('inv-cap-free');
+                const progressBar = document.getElementById('inv-progress-bar');
+                const alertBanner = document.getElementById('inv-alert-banner');
+                const alertText = document.getElementById('inv-alert-text');
+                const skhSummary = document.getElementById('inv-skh-summary');
+                const listEl = document.getElementById('inv-item-list');
+                const footerCount = document.getElementById('inv-footer-count');
+                const footerGold = document.getElementById('inv-footer-gold');
+                const btnAll = document.getElementById('inv-filter-all');
+                const btnSkh = document.getElementById('inv-filter-skh');
+
+                const isBag = state.invTab !== 'box';
+                if (tabBag && tabBox) {
+                    tabBag.setAttribute('aria-selected', isBag ? 'true' : 'false');
+                    tabBox.setAttribute('aria-selected', isBag ? 'false' : 'true');
+                    tabBag.className = isBag
+                        ? 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 transition active:scale-95'
+                        : 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-slate-200 border border-transparent transition active:scale-95';
+                    tabBox.className = !isBag
+                        ? 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 transition active:scale-95'
+                        : 'flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-[11px] font-bold text-slate-400 hover:text-slate-200 border border-transparent transition active:scale-95';
+                }
+                if (btnAll && btnSkh) {
+                    const isSkhOnly = state.invFilter === 'skh';
+                    btnAll.className = !isSkhOnly
+                        ? 'px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95'
+                        : 'px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-slate-200 whitespace-nowrap transition active:scale-95';
+                    btnSkh.className = isSkhOnly
+                        ? 'px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40 whitespace-nowrap transition active:scale-95'
+                        : 'px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-amber-300 whitespace-nowrap transition active:scale-95';
+                }
+
+                if (!game || !game.bridge_online || !game.in_game) {
+                    setInvBadgeTone(badgeBag, 0, 0, false);
+                    setInvBadgeTone(badgeBox, 0, 0, false);
+                    if (pill) {
+                        pill.textContent = (!game || !game.bridge_online) ? 'Offline' : 'Chờ game';
+                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap';
+                    }
+                    if (capLabel) capLabel.textContent = 'Đã dùng: -- / -- ô';
+                    if (capFree) capFree.textContent = 'Trống: -- ô';
+                    if (progressBar) {
+                        progressBar.style.width = '0%';
+                        progressBar.className = 'h-full rounded-full bg-slate-600 transition-all duration-300';
+                    }
+                    if (alertBanner) alertBanner.classList.add('hidden');
+                    if (skhSummary) skhSummary.textContent = 'SKH: 0';
+                    if (footerCount) footerCount.textContent = '0 vật phẩm';
+                    if (footerGold) footerGold.textContent = 'Vàng: --';
+                    setPlaceholderText(listEl, (!game || !game.bridge_online) ? 'Chưa kết nối GameBridge.' : 'Chưa vào game.');
+                    return;
+                }
+
+                const bagTotal = Number(game.bag_total ?? 0);
+                const bagUsed = Number(game.bag_used ?? 0);
+                const boxTotal = Number(game.box_total ?? 0);
+                const boxUsed = Number(game.box_used ?? 0);
+                const boxSynced = Boolean(game.box_synced) || boxTotal > 0;
+
+                setInvBadgeTone(badgeBag, bagUsed, bagTotal, bagTotal > 0);
+                setInvBadgeTone(badgeBox, boxUsed, boxTotal, boxSynced);
+
+                const total = isBag ? bagTotal : boxTotal;
+                const used = isBag ? bagUsed : boxUsed;
+                const free = Math.max(0, total - used);
+                const synced = isBag ? (bagTotal > 0) : boxSynced;
+                const items = Array.isArray(isBag ? game.bag_items : game.box_items)
+                    ? (isBag ? game.bag_items : game.box_items)
+                    : [];
+                const targetLabel = isBag ? 'Hành trang' : 'Rương đồ';
+
+                if (footerGold) footerGold.textContent = `Vàng: ${fmtNum(game.gold)}`;
+
+                const skhCountInTab = items.reduce((acc, it) => acc + (it && it.is_skh ? 1 : 0), 0);
+                if (skhSummary) skhSummary.textContent = `SKH: ${skhCountInTab}`;
+
+                if (!synced) {
+                    if (pill) {
+                        pill.textContent = 'Chưa đồng bộ';
+                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap';
+                    }
+                    if (capLabel) capLabel.textContent = 'Đã dùng: -- / -- ô';
+                    if (capFree) capFree.textContent = 'Trống: -- ô';
+                    if (progressBar) {
+                        progressBar.style.width = '0%';
+                        progressBar.className = 'h-full rounded-full bg-slate-600 transition-all duration-300';
+                    }
+                    if (alertBanner) alertBanner.classList.add('hidden');
+                    if (footerCount) footerCount.textContent = '0 vật phẩm';
+                    setPlaceholderText(listEl, isBag
+                        ? 'Chưa đọc được dữ liệu hành trang.'
+                        : 'Chưa có dữ liệu rương đồ. Mở rương trong game để đồng bộ.');
+                    return;
+                }
+
+                const pct = total > 0 ? Math.min(100, Math.round((used * 100) / total)) : 0;
+                if (capLabel) capLabel.textContent = `Đã dùng: ${used} / ${total} ô (${pct}%)`;
+                if (capFree) {
+                    capFree.textContent = `Trống: ${free} ô`;
+                    capFree.className = free === 0
+                        ? 'text-rose-400 font-bold'
+                        : (free <= 3 ? 'text-amber-300 font-bold' : 'text-emerald-300');
+                }
+                if (progressBar) {
+                    progressBar.style.width = `${pct}%`;
+                    if (free === 0 || pct >= 100) {
+                        progressBar.className = 'h-full rounded-full bg-rose-500 transition-all duration-300';
+                    } else if (free <= 3 || pct >= 80) {
+                        progressBar.className = 'h-full rounded-full bg-amber-400 transition-all duration-300';
+                    } else {
+                        progressBar.className = 'h-full rounded-full bg-emerald-500 transition-all duration-300';
+                    }
+                }
+                if (pill) {
+                    if (free === 0) {
+                        pill.textContent = 'ĐÃ ĐẦY';
+                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap';
+                    } else if (free <= 3) {
+                        pill.textContent = `Sắp đầy (${free})`;
+                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap';
+                    } else {
+                        pill.textContent = `Còn ${free} ô`;
+                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap';
+                    }
+                }
+                if (alertBanner && alertText) {
+                    if (free === 0) {
+                        alertBanner.className = 'flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border bg-rose-950/60 border-rose-500/40 text-rose-200';
+                        alertText.textContent = `${targetLabel} đã đầy (${used}/${total}). Hãy vào game để cất hoặc bán bớt đồ.`;
+                    } else if (free <= 3) {
+                        alertBanner.className = 'flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border bg-amber-950/50 border-amber-500/35 text-amber-200';
+                        alertText.textContent = `${targetLabel} sắp đầy (chỉ còn ${free} ô trống).`;
+                    } else {
+                        alertBanner.classList.add('hidden');
+                    }
+                }
+
+                const bySlot = new Map();
+                items.forEach(it => {
+                    if (it && Number.isInteger(Number(it.slot))) {
+                        bySlot.set(Number(it.slot), it);
+                    }
+                });
+
+                const query = (state.invSearch || '').trim().toLowerCase();
+                const skhOnly = state.invFilter === 'skh';
+                const showEmpty = Boolean(state.invShowEmpty);
+
+                const rowsToRender = [];
+                if (showEmpty && !skhOnly && !query) {
+                    for (let s = 1; s <= total; s++) {
+                        rowsToRender.push({ slot: s, item: bySlot.get(s) || null });
+                    }
+                } else {
+                    items.forEach(it => {
+                        if (!it) return;
+                        if (skhOnly && !it.is_skh) return;
+                        if (query) {
+                            const hay = `${it.name || ''} ${Array.isArray(it.options) ? it.options.join(' ') : ''}`.toLowerCase();
+                            if (!hay.includes(query)) return;
+                        }
+                        rowsToRender.push({ slot: Number(it.slot || 0), item: it });
+                    });
+                }
+
+                const shownItemCount = rowsToRender.filter(r => r.item !== null).length;
+                if (footerCount) {
+                    footerCount.textContent = `${shownItemCount}/${items.length} vật phẩm`;
+                }
+
+                if (!listEl) return;
+                if (rowsToRender.length === 0) {
+                    if (skhOnly) {
+                        setPlaceholderText(listEl, `Không có đồ SKH trong ${targetLabel.toLowerCase()}.`);
+                    } else if (query) {
+                        setPlaceholderText(listEl, `Không tìm thấy vật phẩm khớp "${state.invSearch.trim()}".`);
+                    } else {
+                        setPlaceholderText(listEl, `${targetLabel} đang trống (${total} ô trống).`);
+                    }
+                    return;
+                }
+
+                const frag = document.createDocumentFragment();
+                rowsToRender.forEach(({ slot, item }) => {
+                    const row = document.createElement('div');
+                    if (!item) {
+                        row.className = 'flex items-center justify-between gap-2 px-2 py-1 rounded border border-dashed border-white/10 bg-slate-900/30 text-slate-600 text-[10px]';
+                        const left = document.createElement('span');
+                        left.textContent = `#${slot}  Trống`;
+                        row.appendChild(left);
+                        frag.appendChild(row);
+                        return;
+                    }
+
+                    const isSkh = Boolean(item.is_skh);
+                    row.className = isSkh
+                        ? 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-amber-500/35 bg-amber-950/20'
+                        : 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-white/5 bg-slate-900/80';
+
+                    const top = document.createElement('div');
+                    top.className = 'flex items-center justify-between gap-1.5';
+
+                    const left = document.createElement('div');
+                    left.className = 'flex items-center gap-1.5 min-w-0';
+
+                    const slotTag = document.createElement('span');
+                    slotTag.className = 'text-[9px] text-slate-500 shrink-0';
+                    slotTag.textContent = `#${slot}`;
+                    left.appendChild(slotTag);
+
+                    const nameEl = document.createElement('span');
+                    nameEl.className = isSkh
+                        ? 'font-bold text-amber-300 truncate'
+                        : 'font-semibold text-slate-100 truncate';
+                    nameEl.textContent = String(item.name || 'Item');
+                    left.appendChild(nameEl);
+
+                    top.appendChild(left);
+
+                    const right = document.createElement('div');
+                    right.className = 'flex items-center gap-1 shrink-0';
+
+                    const qty = Number(item.qty ?? 1);
+                    if (qty > 1) {
+                        const qtyTag = document.createElement('span');
+                        qtyTag.className = 'px-1 py-0.2 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/30 text-[9px] font-bold';
+                        qtyTag.textContent = `x${fmtNum(qty)}`;
+                        right.appendChild(qtyTag);
+                    }
+                    if (isSkh) {
+                        const skhTag = document.createElement('span');
+                        skhTag.className = 'px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold';
+                        skhTag.textContent = 'SKH';
+                        right.appendChild(skhTag);
+                    }
+                    top.appendChild(right);
+                    row.appendChild(top);
+
+                    const opts = Array.isArray(item.options) ? item.options.filter(Boolean) : [];
+                    if (opts.length > 0) {
+                        const optLine = document.createElement('div');
+                        optLine.className = isSkh
+                            ? 'text-[9px] text-amber-200/80 pl-5 leading-snug break-words'
+                            : 'text-[9px] text-slate-400 pl-5 leading-snug break-words';
+                        optLine.textContent = opts.join(' • ');
+                        row.appendChild(optLine);
+                    }
+
+                    frag.appendChild(row);
+                });
+                listEl.replaceChildren(frag);
+            }
+
+            // Bind Inventory & Storage Chest tab/filter events
+            (function bindInventoryControls() {
+                const tabBag = document.getElementById('tab-inv-bag');
+                const tabBox = document.getElementById('tab-inv-box');
+                const btnAll = document.getElementById('inv-filter-all');
+                const btnSkh = document.getElementById('inv-filter-skh');
+                const searchInput = document.getElementById('inv-search');
+                const showEmptyChk = document.getElementById('inv-show-empty');
+                const cardStatBag = document.getElementById('card-stat-bag');
+
+                if (tabBag) {
+                    tabBag.addEventListener('click', () => {
+                        state.invTab = 'bag';
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                if (tabBox) {
+                    tabBox.addEventListener('click', () => {
+                        state.invTab = 'box';
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                if (btnAll) {
+                    btnAll.addEventListener('click', () => {
+                        state.invFilter = 'all';
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                if (btnSkh) {
+                    btnSkh.addEventListener('click', () => {
+                        state.invFilter = 'skh';
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                if (searchInput) {
+                    searchInput.addEventListener('input', () => {
+                        state.invSearch = searchInput.value || '';
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                if (showEmptyChk) {
+                    showEmptyChk.addEventListener('change', () => {
+                        state.invShowEmpty = Boolean(showEmptyChk.checked);
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                if (cardStatBag) {
+                    cardStatBag.addEventListener('click', () => {
+                        state.invTab = 'bag';
+                        renderInventoryPanel(state.lastGameStatus);
+                        const panel = document.getElementById('panel-inventory');
+                        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    });
+                }
+            })();
+
             // Update Live Character Telemetry, Mod State Badges & SKH Equipment List (XSS-safe DOM API)
             function updateGameTelemetry(game) {
+                state.lastGameStatus = game || null;
+                renderInventoryPanel(game || null);
                 const dot = document.getElementById('telemetry-dot');
                 const badgeWd = document.getElementById('badge-watchdog');
                 const elName = document.getElementById('stat-char-name');
@@ -1742,9 +2163,14 @@
                     }
                     if (elBag) {
                         if (game.bag_total !== undefined) {
-                            elBag.textContent = `${game.bag_used ?? 0}/${game.bag_total} ô (Trống ${game.bag_free ?? 0}) • ${fmtNum(game.gold)} vàng`;
+                            const bf = Number(game.bag_free ?? 0);
+                            elBag.textContent = `${game.bag_used ?? 0}/${game.bag_total} ô (Trống ${bf}) • ${fmtNum(game.gold)} vàng`;
+                            elBag.className = bf === 0
+                                ? 'text-rose-400 font-bold truncate'
+                                : (bf <= 3 ? 'text-amber-300 font-bold truncate' : 'text-slate-200 font-bold truncate');
                         } else {
                             elBag.textContent = `${fmtNum(game.gold)} vàng`;
+                            elBag.className = 'text-slate-200 font-bold truncate';
                         }
                     }
 

@@ -3185,9 +3185,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
-    // Scan an item array (bag or body) for SKH items using type-safe reflection
-    private static void scanItemsForSkh(Object[] items, String locationLabel, List<String> skhList) {
-        if (items == null) return;
+    // Extract occupied item slots (for Inventory/Chest panel) and optionally append SKH entries for alerts.
+    private static List<Map<String, Object>> scanItemSlots(Object[] items, String locationLabel, List<String> skhList) {
+        List<Map<String, Object>> result = new ArrayList<Map<String, Object>>();
+        if (items == null) return result;
         try {
             Class<?> clsCD = getGameClass("nro.cD");
             Method isSkhMeth = (clsCD != null) ? getTypedMethod(clsCD, "b", true, boolean.class, clsCD) : null;
@@ -3204,12 +3205,22 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     isSkh = Boolean.TRUE.equals(isSkhMeth.invoke(null, item));
                 }
 
+                Field fTplId = getTypedField(template.getClass(), "N", short.class);
+                Field fTplType = getTypedField(template.getClass(), "aJ", byte.class);
                 Field fItemName = getTypedField(template.getClass(), "b", String.class);
+                Field fQty = getTypedField(item.getClass(), "jt", int.class);
+
+                int itemId = (fTplId != null) ? (fTplId.getShort(template) & 0xFFFF) : -1;
+                int itemType = (fTplType != null) ? fTplType.getByte(template) : -1;
                 String itemName = (fItemName != null) ? String.valueOf(fItemName.get(template)) : "Item";
+                int qty = (fQty != null) ? fQty.getInt(item) : 1;
+                if (qty <= 0) qty = 1;
 
                 Field fOpts = getTypedFieldByTypeName(item.getClass(), "b", "nro.cF[]");
                 Object rawOpts = (fOpts != null) ? fOpts.get(item) : null;
                 StringBuilder skhDesc = new StringBuilder();
+                List<String> optTexts = new ArrayList<String>();
+                List<String> skhOptTexts = new ArrayList<String>();
 
                 if (rawOpts instanceof Object[]) {
                     Object[] opts = (Object[]) rawOpts;
@@ -3221,33 +3232,59 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         if (optTpl == null) continue;
                         Field fHq = getTypedField(optTpl.getClass(), "hQ", int.class);
                         int optId = (fHq != null) ? fHq.getInt(optTpl) : -1;
+                        String formattedText = null;
+                        try {
+                            Method mE = getTypedMethod(opt.getClass(), "e", false, String.class);
+                            Object formatted = (mE != null) ? mE.invoke(opt) : null;
+                            if (formatted != null) formattedText = formatted.toString().trim();
+                        } catch (Throwable ignored) {
+                            Field fOptName = getTypedField(optTpl.getClass(), "b", String.class);
+                            Object rawOptName = (fOptName != null) ? fOptName.get(optTpl) : null;
+                            if (rawOptName != null) formattedText = rawOptName.toString().trim();
+                        }
                         if (optId >= 127 && optId <= 144) {
                             isSkh = true;
-                            try {
-                                Method mE = getTypedMethod(opt.getClass(), "e", false, String.class);
-                                Object formatted = (mE != null) ? mE.invoke(opt) : null;
-                                if (formatted != null) {
-                                    if (skhDesc.length() > 0) skhDesc.append(", ");
-                                    skhDesc.append(formatted.toString());
-                                }
-                            } catch (Throwable ignored) {
-                                Field fOptName = getTypedField(optTpl.getClass(), "b", String.class);
-                                Object rawOptName = (fOptName != null) ? fOptName.get(optTpl) : null;
-                                if (rawOptName != null) {
-                                    if (skhDesc.length() > 0) skhDesc.append(", ");
-                                    skhDesc.append(rawOptName.toString());
-                                }
+                            if (formattedText != null && !formattedText.isEmpty()) {
+                                if (skhDesc.length() > 0) skhDesc.append(", ");
+                                skhDesc.append(formattedText);
+                                skhOptTexts.add(formattedText);
                             }
+                        } else if (formattedText != null && !formattedText.isEmpty() && optTexts.size() < 6) {
+                            optTexts.add(formattedText);
                         }
                     }
                 }
 
-                if (isSkh) {
+                List<String> combinedOpts = new ArrayList<String>(6);
+                for (int k = 0; k < skhOptTexts.size() && combinedOpts.size() < 6; k++) {
+                    combinedOpts.add(skhOptTexts.get(k));
+                }
+                for (int k = 0; k < optTexts.size() && combinedOpts.size() < 6; k++) {
+                    combinedOpts.add(optTexts.get(k));
+                }
+
+                Map<String, Object> itemMap = new LinkedHashMap<String, Object>();
+                itemMap.put("slot", i + 1);
+                itemMap.put("id", itemId);
+                itemMap.put("name", itemName);
+                itemMap.put("type", itemType);
+                itemMap.put("qty", qty);
+                itemMap.put("is_skh", isSkh);
+                itemMap.put("options", combinedOpts);
+                result.add(itemMap);
+
+                if (isSkh && skhList != null) {
                     String entry = itemName + (skhDesc.length() > 0 ? " [" + skhDesc.toString() + "]" : " [SKH]") + " (" + locationLabel + ")";
                     skhList.add(entry);
                 }
             }
         } catch (Throwable ignored) {}
+        return result;
+    }
+
+    // Scan an item array (bag or body) for SKH items using type-safe reflection
+    private static void scanItemsForSkh(Object[] items, String locationLabel, List<String> skhList) {
+        scanItemSlots(items, locationLabel, skhList);
     }
 
     // Get current game status & live character telemetry using type-safe field & method reflection
@@ -3389,6 +3426,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     }
                     Field fBag = getTypedFieldByTypeName(cCls, "b", "nro.cD[]");
                     Object rawBag = (fBag != null) ? fBag.get(charObj) : null;
+                    List<Map<String, Object>> bagItems = new ArrayList<Map<String, Object>>();
                     if (rawBag instanceof Object[]) {
                         Object[] bag = (Object[]) rawBag;
                         int used = 0;
@@ -3398,8 +3436,33 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         status.put("bag_total", bag.length);
                         status.put("bag_used", used);
                         status.put("bag_free", Math.max(0, bag.length - used));
-                        scanItemsForSkh(bag, "Hành trang", skhList);
+                        bagItems = scanItemSlots(bag, "Hành trang", skhList);
                     }
+                    status.put("bag_items", bagItems);
+
+                    // Read storage chest (nro.cd.c = arrItemBox) without adding old chest items to Telegram SKH alerts
+                    Field fBox = getTypedFieldByTypeName(cCls, "c", "nro.cD[]");
+                    Object rawBox = (fBox != null) ? fBox.get(charObj) : null;
+                    List<Map<String, Object>> boxItems = new ArrayList<Map<String, Object>>();
+                    if (rawBox instanceof Object[]) {
+                        Object[] box = (Object[]) rawBox;
+                        int boxUsed = 0;
+                        for (int i = 0; i < box.length; i++) {
+                            if (box[i] != null) boxUsed++;
+                        }
+                        status.put("box_synced", box.length > 0);
+                        status.put("box_total", box.length);
+                        status.put("box_used", boxUsed);
+                        status.put("box_free", Math.max(0, box.length - boxUsed));
+                        boxItems = scanItemSlots(box, "Rương đồ", null);
+                    } else {
+                        status.put("box_synced", false);
+                        status.put("box_total", 0);
+                        status.put("box_used", 0);
+                        status.put("box_free", 0);
+                    }
+                    status.put("box_items", boxItems);
+
                     status.put("skh_count", skhList.size());
                     status.put("skh_items", skhList);
 
