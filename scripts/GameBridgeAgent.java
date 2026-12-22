@@ -1784,10 +1784,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     System.out.println("[BRIDGE] travelToMap(" + mapId + ") aborted: character is dead");
                     return false;
                 }
-                // Speed up Xmap step interval (nro.F.J = 350ms instead of 1000ms)
+                // Keep Xmap step interval >= 1000ms (lowering to 350ms deadlocks popup countdown mode F.y==0 at low FPS)
                 Field fStepDelay = getTypedField(clsF, "J", long.class);
-                if (fStepDelay != null && fStepDelay.getLong(null) > 350L) {
-                    fStepDelay.setLong(null, 350L);
+                if (fStepDelay != null && fStepDelay.getLong(null) < 1000L) {
+                    fStepDelay.setLong(null, 1000L);
+                }
+                // Use direct waypoint teleport mode (nro.F.y = 1 -> nro.K.a(wp)) instead of popup countdown (0),
+                // which stalls on headless/low-FPS MicroEmulator when nro.ad.dn resets before reaching 0.
+                Field fMoveMode = getTypedField(clsF, "y", byte.class);
+                if (fMoveMode != null && fMoveMode.getByte(null) == 0) {
+                    fMoveMode.setByte(null, (byte) 1);
                 }
             }
 
@@ -2096,8 +2102,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             if (mJ != null) mJ.invoke(null);
             System.out.println("[BRIDGE] Direct JVM Login triggered for user=" + cleanUser + ", server=" + serverNum);
 
-            // Wait up to 4.5s; if still not in_game, trigger hS() once more
-            for (int i = 0; i < 9; i++) {
+            // Wait up to 12s for server handshake / resource download to complete before retrying login.
+            // Retrying at 4.5s interrupts in-progress cmd -28/-77/-93 packets on cold server switches!
+            for (int i = 0; i < 24; i++) {
                 Thread.sleep(500);
                 if (Thread.currentThread().isInterrupted()) return;
                 Map<String, Object> st = getStatus();
@@ -2105,7 +2112,21 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     return;
                 }
             }
-            if (!Thread.currentThread().isInterrupted() && mJ != null) {
+            // Only retry if the socket session is no longer connected
+            boolean stillConnected = false;
+            try {
+                Class<?> clsAn = getGameClass("nro.an");
+                if (clsAn != null) {
+                    Method mB = getTypedMethodByReturnName(clsAn, "b", true, "nro.an");
+                    Object sess = (mB != null) ? mB.invoke(null) : null;
+                    if (sess != null) {
+                        Method mI = getTypedMethod(clsAn, "i", false, boolean.class);
+                        if (mI != null) stillConnected = Boolean.TRUE.equals(mI.invoke(sess));
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (!Thread.currentThread().isInterrupted() && !stillConnected && mJ != null) {
+                System.out.println("[BRIDGE] DirectLogin-Worker: session disconnected after 12s, retrying login once...");
                 if (serverNum > 0) {
                     applySelectedServer(serverNum, true, true);
                 }
@@ -2288,6 +2309,17 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             // 1. Open Xmap menu via nro.f.a().o()
             if ("xmap".equals(lower)) {
                 ensureModControllerInitialized();
+                Class<?> clsF = getGameClass("nro.F");
+                if (clsF != null) {
+                    Field fStepDelay = getTypedField(clsF, "J", long.class);
+                    if (fStepDelay != null && fStepDelay.getLong(null) < 1000L) {
+                        fStepDelay.setLong(null, 1000L);
+                    }
+                    Field fMoveMode = getTypedField(clsF, "y", byte.class);
+                    if (fMoveMode != null && fMoveMode.getByte(null) == 0) {
+                        fMoveMode.setByte(null, (byte) 1);
+                    }
+                }
                 Class<?> clsCr = getGameClass("nro.cr");
                 Object menuInst = null;
                 if (clsCr != null) {
@@ -3399,10 +3431,20 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     Field fAd = getTypedFieldByTypeName(wp.getClass(), "a", "nro.ad");
                                     Object ad = (fAd != null) ? fAd.get(wp) : null;
                                     if (ad != null) {
-                                        Field fName = getTypedField(ad.getClass(), "a", String.class);
-                                        if (fName != null) {
-                                            Object nVal = fName.get(ad);
-                                            if (nVal != null) wpNames.add(String.valueOf(nVal));
+                                        Field fLines = getTypedField(ad.getClass(), "l", String[].class);
+                                        if (fLines != null) {
+                                            Object lVal = fLines.get(ad);
+                                            if (lVal instanceof String[]) {
+                                                String[] arr = (String[]) lVal;
+                                                StringBuilder sb = new StringBuilder();
+                                                for (int li = 0; li < arr.length; li++) {
+                                                    if (arr[li] != null) {
+                                                        if (sb.length() > 0) sb.append(" ");
+                                                        sb.append(arr[li]);
+                                                    }
+                                                }
+                                                if (sb.length() > 0) wpNames.add(sb.toString().trim());
+                                            }
                                         }
                                     }
                                 }
