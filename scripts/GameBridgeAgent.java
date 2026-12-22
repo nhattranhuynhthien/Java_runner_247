@@ -3438,16 +3438,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             Thread.sleep(250);
                         } else {
                             anyFailed = true;
-                            System.out.println("[CLEAN_BAG] Server did not remove bag slot " + (slot + 1) + "; stopping batch and backing off 5m.");
+                            System.out.println("[CLEAN_BAG] Server did not remove bag slot " + (slot + 1) + " at map " + homeMap + "; backing off 5m.");
                             break;
                         }
                     }
                     if (anyFailed && sold == 0) {
                         lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Chưa bán được đồ rác tại làng (tạm chờ 5 phút).";
+                        lastCleanStatus = "Map " + homeMap + ": chưa bán được đồ rác (chờ 5 phút thử lại).";
                     } else if (anyFailed) {
                         lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Đã bán " + sold + " món đồ rác tại làng (Map " + homeMap + "), tạm dừng phần còn lại 5 phút.";
+                        lastCleanStatus = "Đã bán " + sold + " món tại Map " + homeMap + ", tạm chờ 5 phút.";
                     } else {
                         lastCleanFailMs = 0L;
                         lastCleanStatus = "Đã dọn " + sold + " món đồ rác tại làng (Map " + homeMap + ").";
@@ -3469,7 +3469,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return true;
     }
 
-    // Apply the requested farming mode ("all", "tdlt", or "ts") immediately
+    // Apply the requested farming mode ("all", "tdlt", or "ts") immediately.
+    // Note: in-game TDLT (nro.ct.cT -> nro.ct.dc()) ignores Auto Skill (nro.j.a) and ALWAYS picks the longest-cooldown
+    // skill on the hotbar (e.g. Chiêu Masenko 780ms over Chiêu đấm Demon 400ms), and nro.p (mod_tdlt) re-enables cT.
+    // So in default "all" (24/7 Auto) and "ts" modes, we keep nro.j.n (Tàn Sát) ON and nro.ct.cT/nro.p.z OFF
+    // so the character strictly uses the exact Auto Skill list (saving MP and attacking faster!).
+    // When "tdlt" mode is explicitly chosen, we enable nro.p.z/cT if TDLT is available, or fall back to up chay (ts=true, cT=false).
     public static void applyFarmModeFlags(String mode) {
         setModFlag("gb", true);
         setModFlag("anhat", true);
@@ -3487,15 +3492,13 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             }
         } catch (Throwable ignored) {}
         updateGobackTarget(autoFarmMap, autoFarmZone);
-        if ("ts".equalsIgnoreCase(mode)) {
-            farmFallbackActive = false;
-            setModFlag("tdlt", false);
-            setModFlag("ts", true);
-        } else if ("tdlt".equalsIgnoreCase(mode)) {
+        if ("tdlt".equalsIgnoreCase(mode)) {
             setModFlag("tdlt", true);
             setModFlag("ts", farmFallbackActive);
         } else {
-            setModFlag("tdlt", true);
+            // Both "all" (Smart Auto 24/7) and "ts" (up chay / Tàn Sát) strictly follow nro.j.a Auto Skills
+            farmFallbackActive = false;
+            setModFlag("tdlt", false);
             setModFlag("ts", true);
         }
     }
