@@ -3704,6 +3704,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     // Step 2: Sell items marked "sell" at Home village (only travel home if sellSlots is non-empty!)
                     boolean anySellFailed = false;
                     boolean traveledHome = false;
+                    String sellDiag = "";
                     List<Integer> sellNow = findTrashSlotsByAction("sell");
                     if (!sellNow.isEmpty()) {
                         int curMap = (fH != null) ? fH.getInt(null) : -1;
@@ -3723,13 +3724,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             Thread.sleep(traveledHome ? 1500 : 500);
                             int shopNpcId = 7 + gender;
                             int openedNpcId = -1;
+                            int npcCount = 0;
                             try {
                                 Class<?> clsCt = getGameClass("nro.ct");
                                 Class<?> clsF = getGameClass("nro.F");
                                 Field fNpcs = (clsCt != null) ? getTypedFieldByTypeName(clsCt, "aa", "nro.cS") : null;
                                 Vector npcs = (fNpcs != null) ? (Vector) fNpcs.get(null) : null;
                                 Method mTp = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
-                                if (npcs != null && mTp != null) {
+                                if (npcs != null) {
+                                    npcCount = npcs.size();
                                     int tx = -1, ty = -1;
                                     for (int ni = 0; ni < npcs.size(); ni++) {
                                         Object npc = npcs.elementAt(ni);
@@ -3749,25 +3752,38 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                             }
                                         }
                                     }
-                                    if (tx >= 0 && ty >= 0) {
+                                    if (tx >= 0 && ty >= 0 && mTp != null) {
                                         mTp.invoke(null, Integer.valueOf(tx), Integer.valueOf(ty));
-                                        Thread.sleep(450);
+                                        Thread.sleep(500);
                                     }
                                 }
                             } catch (Throwable ignored) {}
 
-                            // Open village shop NPC menu (cmd 33: nro.am.Q(npcId)) so server permits SALE_ITEM (cmd 7)
+                            // Open village shop NPC menu (cmd 33: nro.am.Q(npcId)) and select "Cửa hàng" (cmd 32: nro.am.a(short, byte))
+                            // so the server actually enters Shop mode and permits SALE_ITEM (cmd 7).
+                            boolean sentOpen = false;
+                            boolean sentConfirm = false;
                             if (openedNpcId >= 0) {
                                 try {
                                     Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
                                     if (mOpenNpc != null) {
                                         mOpenNpc.invoke(amInst, Integer.valueOf(openedNpcId));
-                                        Thread.sleep(600);
+                                        sentOpen = true;
+                                        Thread.sleep(700);
+                                    }
+                                } catch (Throwable ignored) {}
+                                try {
+                                    Method mConfirmMenu = getTypedMethod(clsAm, "a", false, void.class, short.class, byte.class);
+                                    if (mConfirmMenu != null) {
+                                        mConfirmMenu.invoke(amInst, Short.valueOf((short) openedNpcId), Byte.valueOf((byte) 0));
+                                        sentConfirm = true;
+                                        Thread.sleep(900);
                                     }
                                 } catch (Throwable ignored) {}
                             }
 
                             Method mSell = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class);
+                            sellDiag = "map=" + curMap + ",npc=" + openedNpcId + "/" + npcCount + ",open=" + sentOpen + ",confirm=" + sentConfirm + ",mSell=" + (mSell != null);
                             if (mSell != null) {
                                 sellNow = findTrashSlotsByAction("sell");
                                 for (int i = sellNow.size() - 1; i >= 0 && running; i--) {
@@ -3776,10 +3792,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     Object itemBefore = bag[slot];
                                     if (itemBefore == null || !"sell".equals(getTrashActionForItem(itemBefore))) continue;
                                     mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
-                                    Thread.sleep(300);
+                                    Thread.sleep(400);
                                     mSell.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
                                     boolean confirmed = false;
-                                    long confirmDeadline = System.currentTimeMillis() + 1600L;
+                                    long confirmDeadline = System.currentTimeMillis() + 2000L;
                                     while (System.currentTimeMillis() < confirmDeadline) {
                                         Thread.sleep(200);
                                         rawBag = fBag.get(myChar);
@@ -3798,6 +3814,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                         Thread.sleep(700);
                                     } else {
                                         anySellFailed = true;
+                                        sellDiag += ",slot=" + slot + "_rejected";
                                         break;
                                     }
                                 }
@@ -3807,16 +3824,20 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             try { dismissDialog(); } catch (Throwable ignored) {}
                         } else {
                             anySellFailed = true;
+                            sellDiag = "map=" + curMap + "!=home=" + homeMap;
+                        }
+                        if (anySellFailed && !sellDiag.isEmpty()) {
+                            System.out.println("[CLEAN_BAG] Sell failed: " + sellDiag);
                         }
                     }
 
                     boolean anyFailed = anyDropFailed || anySellFailed;
                     if (anyFailed && dropped == 0 && sold == 0) {
                         lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Chưa vứt/bán được đồ rác (chờ 5 phút thử lại).";
+                        lastCleanStatus = "Chưa vứt/bán được đồ rác (chờ 5 phút thử lại)." + (anySellFailed ? " [" + sellDiag + "]" : "");
                     } else if (anyFailed) {
                         lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món, phần còn lại tạm chờ 5 phút.";
+                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món, phần còn lại tạm chờ 5 phút." + (anySellFailed ? " [" + sellDiag + "]" : "");
                     } else {
                         lastCleanFailMs = 0L;
                         lastCleanStatus = "Đã dọn: vứt " + dropped + " tại map, bán " + sold + " tại làng.";
