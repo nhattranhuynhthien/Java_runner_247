@@ -2653,12 +2653,124 @@ def emulator_ui_watchdog_worker():
         # Adaptive sleep: 2s nếu chưa in_game (theo dõi chặt hơn), 5s nếu đang chơi bình thường
         time.sleep(2.0 if not (st and st.get("in_game")) else 5.0)
 
+def boot_autologin_worker():
+    """
+    Tự động đăng nhập và vào map treo sau khi container khởi động lại / tải xong dữ liệu,
+    dựa trên biến môi trường (an toàn, không lưu mật khẩu vào Git hay log):
+      - NRO_USER, NRO_PASS: tài khoản đăng nhập tự động (bắt buộc để kích hoạt)
+      - NRO_SERVER: số thứ tự máy chủ (vd: 7 = Vũ trụ 7)
+      - NRO_FARM_MAP: ID map cần treo (vd: 11; bỏ trống nếu chỉ auto-login)
+      - NRO_FARM_ZONE: khu cần treo (vd: 5; mặc định -1 = giữ khu hiện tại)
+      - NRO_FARM_MODE: all | ts | tdlt (mặc định all)
+      - NRO_AUTO_FARM: "1" bật cả khi không đặt map, "0" chỉ login không tự bật farm
+    """
+    nro_user = (os.environ.get("NRO_USER") or "").strip()
+    nro_pass = (os.environ.get("NRO_PASS") or "").strip()
+    if not nro_user or not nro_pass:
+        return
+
+    try:
+        nro_server = int((os.environ.get("NRO_SERVER") or "0").strip() or "0")
+    except ValueError:
+        nro_server = 0
+
+    raw_map = (os.environ.get("NRO_FARM_MAP") or "").strip()
+    try:
+        farm_map = int(raw_map) if raw_map != "" else -1
+    except ValueError:
+        farm_map = -1
+
+    raw_zone = (os.environ.get("NRO_FARM_ZONE") or "").strip()
+    try:
+        farm_zone = int(raw_zone) if raw_zone != "" else -1
+    except ValueError:
+        farm_zone = -1
+
+    farm_mode = (os.environ.get("NRO_FARM_MODE") or "all").strip().lower()
+    if farm_mode not in ("all", "ts", "tdlt"):
+        farm_mode = "all"
+
+    auto_farm_env = (os.environ.get("NRO_AUTO_FARM") or "").strip()
+    want_farm = (auto_farm_env == "1") or (farm_map >= 0 and auto_farm_env != "0")
+
+    print(f"[BOOT_AUTOLOGIN] Enabled (server={nro_server}, want_farm={want_farm}, map={farm_map}, zone={farm_zone}, mode={farm_mode}).")
+
+    # Wait until bridge + MIDlet + server list are ready
+    ready_since = 0.0
+    attempt = 0
+    while True:
+        time.sleep(2.5)
+        try:
+            st = bridge_call("http://127.0.0.1:28888/api/game/status", timeout=2.0, retries=1)
+        except Exception:
+            ready_since = 0.0
+            continue
+
+        if not isinstance(st, dict) or not st.get("bridge_online") or not st.get("midlet_loaded"):
+            ready_since = 0.0
+            continue
+
+        if st.get("in_game"):
+            if want_farm and not st.get("autofarm_active"):
+                map_str = str(farm_map) if farm_map >= 0 else ""
+                zone_str = str(farm_zone) if farm_zone >= 0 else ""
+                query = (
+                    f"map={urllib.parse.quote(map_str)}"
+                    f"&zone={urllib.parse.quote(zone_str)}"
+                    f"&mode={urllib.parse.quote(farm_mode)}"
+                )
+                try:
+                    res = bridge_call(f"http://127.0.0.1:28888/api/game/auto_farm?{query}", timeout=4.0, retries=2)
+                    if isinstance(res, dict) and res.get("status") == "ok":
+                        print(f"[BOOT_AUTOLOGIN] In-game confirmed; started AutoFarm (map={map_str or 'current'}, zone={zone_str or 'any'}, mode={farm_mode}).")
+                        return
+                except Exception as farm_err:
+                    print(f"[BOOT_AUTOLOGIN] AutoFarm trigger retry note: {farm_err}")
+                    time.sleep(5.0)
+                    continue
+            else:
+                print("[BOOT_AUTOLOGIN] In-game confirmed; handing off to 24/7 GameBridge Watchdog.")
+                return
+
+        servers = st.get("servers") or []
+        if not servers:
+            continue
+
+        now = time.time()
+        if ready_since == 0.0:
+            ready_since = now
+            continue
+        # Give GameBridgeAgent watchdog time to auto-click "Tải dữ liệu" and download initial assets
+        if now - ready_since < 12.0:
+            continue
+
+        attempt += 1
+        print(f"[BOOT_AUTOLOGIN] Triggering direct login (attempt #{attempt}, server={nro_server})...")
+        ok = login_via_bridge(nro_user, nro_pass, nro_server)
+        if ok:
+            # Wait up to 25s for login handshake & resource load to enter game
+            for _ in range(10):
+                time.sleep(2.5)
+                try:
+                    st_chk = bridge_call("http://127.0.0.1:28888/api/game/status", timeout=2.0, retries=1)
+                    if isinstance(st_chk, dict) and st_chk.get("in_game"):
+                        break
+                except Exception:
+                    pass
+            else:
+                print("[BOOT_AUTOLOGIN] Not in-game yet after 25s; waiting 30s before retry...")
+                time.sleep(30.0)
+        else:
+            time.sleep(15.0)
+
 def _should_start_background_workers():
     return not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("DISABLE_BACKGROUND_WORKERS") != "1"
 
 if _should_start_background_workers():
     _ui_watchdog_thread = threading.Thread(target=emulator_ui_watchdog_worker, daemon=True)
     _ui_watchdog_thread.start()
+    _boot_autologin_thread = threading.Thread(target=boot_autologin_worker, daemon=True)
+    _boot_autologin_thread.start()
 
 # =========================================================================
 # J2ME Record Management System (RMS) - Quản lý Tài khoản & Máy chủ Tự Động
