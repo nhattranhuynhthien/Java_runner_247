@@ -171,6 +171,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile boolean farmFallbackActive = false;
     private static volatile long lastPeaUseMs = 0L;
     private static volatile long autoPickStuckSinceMs = 0L;
+    private static volatile long lcduiStuckSinceMs = 0L;
     private static volatile Thread cleanBagThread = null;
     private static volatile String lastXmapError = "";
     private static volatile String lastLoginError = "";
@@ -510,34 +511,146 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return defVal;
     }
 
+    // Return {display, curDisplayable, gameCanvas} when an LCDUI screen (TextBox, Form, List, Alert)
+    // has replaced the DragonBoy Canvas on Display; otherwise return null.
+    private static Object[] getNonCanvasLcduiContext() {
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            if (clsCr == null) return null;
+            Field fCanvas = getTypedFieldByTypeName(clsCr, "a", "nro.cr");
+            Object canvas = (fCanvas != null) ? fCanvas.get(null) : null;
+            if (canvas == null) return null;
+            Class<?> mbCls = Class.forName("org.microemu.MIDletBridge", false, ClassLoader.getSystemClassLoader());
+            Object curMidlet = mbCls.getMethod("getCurrentMIDlet").invoke(null);
+            if (curMidlet == null || curMidlet.getClass().getName().endsWith("Launcher")) return null;
+            ClassLoader midCl = canvas.getClass().getClassLoader();
+            if (midCl == null) midCl = ClassLoader.getSystemClassLoader();
+            Class<?> dispCls = Class.forName("javax.microedition.lcdui.Display", false, midCl);
+            Class<?> midletCls = Class.forName("javax.microedition.lcdui.MIDlet", false, midCl);
+            Object display = dispCls.getMethod("getDisplay", midletCls).invoke(null, curMidlet);
+            if (display == null) return null;
+            Object curDisp = dispCls.getMethod("getCurrent").invoke(display);
+            if (curDisp != null && curDisp != canvas) {
+                return new Object[]{ display, curDisp, canvas };
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    // Trigger Cancel ("Hủy") or OK ("OK") command on an active LCDUI screen (TextBox/Form/List/Alert)
+    // and ensure Display returns to the DragonBoy Canvas so the user can never get stuck.
+    public static boolean handleLcduiScreenAction(boolean accept) {
+        try {
+            Object[] ctx = getNonCanvasLcduiContext();
+            if (ctx == null) return false;
+            Object display = ctx[0];
+            Object curDisp = ctx[1];
+            Object canvas = ctx[2];
+            ClassLoader midCl = canvas.getClass().getClassLoader();
+            if (midCl == null) midCl = ClassLoader.getSystemClassLoader();
+            Class<?> displayableCls = Class.forName("javax.microedition.lcdui.Displayable", false, midCl);
+
+            boolean invokedCmd = false;
+            try {
+                // MicroEmulator Displayable stores commands in Vector/List field and listener in cmdListener
+                Object listener = null;
+                Vector cmdsVec = null;
+                for (Class<?> c = curDisp.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                    Field[] fs = c.getDeclaredFields();
+                    for (int i = 0; i < fs.length; i++) {
+                        Field f = fs[i];
+                        f.setAccessible(true);
+                        String tn = f.getType().getName();
+                        if (listener == null && tn.endsWith("CommandListener")) {
+                            Object val = f.get(curDisp);
+                            if (val != null) listener = val;
+                        } else if (cmdsVec == null && (tn.equals("java.util.Vector") || f.getName().toLowerCase(Locale.ROOT).contains("command"))) {
+                            Object val = f.get(curDisp);
+                            if (val instanceof Vector) {
+                                Vector v = (Vector) val;
+                                if (!v.isEmpty() && v.elementAt(0) != null && v.elementAt(0).getClass().getName().endsWith("Command")) {
+                                    cmdsVec = v;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (listener != null && cmdsVec != null && !cmdsVec.isEmpty()) {
+                    Object chosen = null;
+                    int bestScore = -1;
+                    for (int i = 0; i < cmdsVec.size(); i++) {
+                        Object cmd = cmdsVec.elementAt(i);
+                        if (cmd == null) continue;
+                        int type = -1;
+                        String label = "";
+                        try {
+                            Object tObj = cmd.getClass().getMethod("getCommandType").invoke(cmd);
+                            if (tObj instanceof Number) type = ((Number) tObj).intValue();
+                        } catch (Throwable ignored) {}
+                        try {
+                            Object lObj = cmd.getClass().getMethod("getLabel").invoke(cmd);
+                            if (lObj != null) label = String.valueOf(lObj).toLowerCase(Locale.ROOT);
+                        } catch (Throwable ignored) {}
+
+                        int score = 0;
+                        if (accept) {
+                            if (type == 4) score = 100; // OK
+                            else if (label.equals("ok") || label.contains("đồng ý") || label.contains("gửi") || label.contains("send") || label.contains("chọn")) score = 90;
+                            else if (type == 8 || type == 1) score = 70; // ITEM / SCREEN
+                        } else {
+                            if (type == 3) score = 100; // CANCEL
+                            else if (type == 2 || type == 7) score = 95; // BACK / EXIT
+                            else if (label.contains("hủy") || label.contains("huy") || label.contains("cancel") || label.contains("back") || label.contains("thoát")) score = 90;
+                        }
+                        if (score > bestScore) {
+                            bestScore = score;
+                            chosen = cmd;
+                        }
+                    }
+                    if (chosen == null && !accept) {
+                        chosen = cmdsVec.elementAt(0);
+                    }
+                    if (chosen != null) {
+                        Method mAction = listener.getClass().getMethod("commandAction", chosen.getClass(), displayableCls);
+                        mAction.setAccessible(true);
+                        mAction.invoke(listener, chosen, curDisp);
+                        invokedCmd = true;
+                        System.out.println("[BRIDGE] Invoked LCDUI " + (accept ? "OK" : "CANCEL") + " command on " + curDisp.getClass().getSimpleName());
+                    }
+                }
+            } catch (Throwable t) {
+                System.out.println("[BRIDGE] handleLcduiScreenAction cmd note: " + t);
+            }
+
+            if (invokedCmd) {
+                try { Thread.sleep(120); } catch (InterruptedException ignored) {}
+            }
+            // Guarantee we return to DragonBoy Canvas if the command listener didn't switch Display back
+            try {
+                Object curNow = display.getClass().getMethod("getCurrent").invoke(display);
+                if (curNow != null && curNow != canvas) {
+                    display.getClass().getMethod("setCurrent", displayableCls).invoke(display, canvas);
+                }
+            } catch (Throwable ignored) {}
+            lcduiStuckSinceMs = 0L;
+            repaintDisplay();
+            return true;
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] handleLcduiScreenAction error: " + t);
+            return false;
+        }
+    }
+
     public static void dismissDialog() {
         try {
             Class<?> clsCr = getGameClass("nro.cr");
             if (clsCr != null) {
                 Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
                 if (mcL != null) mcL.invoke(null);
-
-                // Also restore DragonBoy Canvas if an LCDUI Form/List (e.g. Thiết Lập) took over the Display
-                Field fCanvas = getTypedFieldByTypeName(clsCr, "a", "nro.cr");
-                Object canvas = (fCanvas != null) ? fCanvas.get(null) : null;
-                if (canvas != null) {
-                    Class<?> mbCls = Class.forName("org.microemu.MIDletBridge", false, ClassLoader.getSystemClassLoader());
-                    Object curMidlet = mbCls.getMethod("getCurrentMIDlet").invoke(null);
-                    if (curMidlet != null && !curMidlet.getClass().getName().endsWith("Launcher")) {
-                        ClassLoader midCl = canvas.getClass().getClassLoader();
-                        if (midCl == null) midCl = ClassLoader.getSystemClassLoader();
-                        Class<?> dispCls = Class.forName("javax.microedition.lcdui.Display", false, midCl);
-                        Class<?> midletCls = Class.forName("javax.microedition.lcdui.MIDlet", false, midCl);
-                        Class<?> displayableCls = Class.forName("javax.microedition.lcdui.Displayable", false, midCl);
-                        Object display = dispCls.getMethod("getDisplay", midletCls).invoke(null, curMidlet);
-                        if (display != null) {
-                            Object curDisp = dispCls.getMethod("getCurrent").invoke(display);
-                            if (curDisp != null && curDisp != canvas) {
-                                dispCls.getMethod("setCurrent", displayableCls).invoke(display, canvas);
-                            }
-                        }
-                    }
-                }
+            }
+            // Cancel and dismiss any native LCDUI TextBox / Form / List taking over the Display
+            if (getNonCanvasLcduiContext() != null) {
+                handleLcduiScreenAction(false);
             }
         } catch (Throwable ignored) {}
     }
@@ -634,6 +747,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 if (everLoadedMidlet) {
                     lastLaunchAttemptMs = now;
                     cachedClassLoader = null;
+                    System.out.println("[BRIDGE] Launcher Start screen detected after previous session; restarting JVM cleanly to auto-start game...");
                     scheduleCleanJvmRestart();
                     return false;
                 }
@@ -643,8 +757,18 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 Object menuList = fMenu.get(cur);
                 if (menuList == null) return false;
 
+                // Ensure the first MIDlet entry is selected so getSelectedMidletEntry() never stays null
                 Method mGetEntry = cur.getClass().getMethod("getSelectedMidletEntry");
                 Object entry = mGetEntry.invoke(cur);
+                if (entry == null) {
+                    try {
+                        Object szObj = menuList.getClass().getMethod("size").invoke(menuList);
+                        if (szObj instanceof Number && ((Number) szObj).intValue() > 0) {
+                            menuList.getClass().getMethod("setSelectedIndex", int.class, boolean.class).invoke(menuList, Integer.valueOf(0), Boolean.TRUE);
+                            entry = mGetEntry.invoke(cur);
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 if (entry == null) return false;
 
                 Field fCommon = cur.getClass().getDeclaredField("common");
@@ -792,6 +916,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
     private static boolean dispatchKeyEvent(int keyCode, boolean pressed) {
         try {
+            // Handle softkeys on native LCDUI screens (TextBox "Hủy"/"OK", Form, List, Alert)
+            if (pressed && getNonCanvasLcduiContext() != null) {
+                if (keyCode == -6) { // F1 / Escape / Left Softkey -> Hủy
+                    return handleLcduiScreenAction(false);
+                }
+                if (keyCode == -7) { // F2 / Right Softkey -> OK
+                    return handleLcduiScreenAction(true);
+                }
+            }
             boolean delivered = false;
             String methodName = pressed ? "keyPressed" : "keyReleased";
             Object da = getDisplayAccess();
@@ -827,6 +960,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
     private static boolean dispatchPointerEvent(int x, int y, String methodName) {
         try {
+            // MicroEmulator headless LCDUI TextBox/Form/List ignores canvas clicks on "Hủy" / "OK" softkeys.
+            // Intercept clicks on the bottom softkey region and invoke the corresponding Command directly.
+            if ("pointerPressed".equals(methodName) && getNonCanvasLcduiContext() != null) {
+                if (y >= 185 && x <= 105) {
+                    return handleLcduiScreenAction(false);
+                }
+                if (y >= 185 && x >= 135) {
+                    return handleLcduiScreenAction(true);
+                }
+            }
             boolean delivered = false;
             Object da = getDisplayAccess();
             if (da != null) {
@@ -4206,6 +4349,19 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 // Unstick Xmap capsule wait even when AutoFarm is off (standalone "Bay Ngay")
                 checkAndUnstickXmap();
 
+                // Detect & auto-cancel a stuck native LCDUI TextBox/Form/List (e.g. accidental "Chat" box)
+                if (getNonCanvasLcduiContext() != null) {
+                    long nowLcdui = System.currentTimeMillis();
+                    if (lcduiStuckSinceMs == 0L) {
+                        lcduiStuckSinceMs = nowLcdui;
+                    } else if (autoFarmActive && (nowLcdui - lcduiStuckSinceMs >= 15000L)) {
+                        System.out.println("[WATCHDOG] Stuck on LCDUI screen for >15s; auto-canceling back to game Canvas.");
+                        handleLcduiScreenAction(false);
+                    }
+                } else {
+                    lcduiStuckSinceMs = 0L;
+                }
+
                 if (!autoFarmActive) continue;
 
                 // If an explicit farmThread is currently executing travel/setup, let it finish
@@ -4506,6 +4662,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         status.put("reconnecting", autoFarmActive && dcSince > 0L);
         status.put("reconnect_attempts", reconnectAttempts);
         status.put("disconnected_sec", (dcSince > 0L) ? Math.max(0L, (System.currentTimeMillis() - dcSince) / 1000L) : 0L);
+        status.put("lcdui_open", isMidletLoaded() && getNonCanvasLcduiContext() != null);
 
         // Expose active server selection & live server list from nro.ak / nro.hero68
         try {
