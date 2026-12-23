@@ -134,6 +134,50 @@ if [ -f "$JAR_FILE" ]; then
         done
     ) &
 
+    # Hide floating red/yellow circular shortcut button icons (x1/button/btn_*.png) without modifying the source ROM.
+    # Set HIDE_MOD_BUTTONS=0 to restore them.
+    if [ "${HIDE_MOD_BUTTONS:-1}" = "1" ] && command -v python3 >/dev/null 2>&1; then
+        PATCHED_JAR="/tmp/nro_run.jar"
+        if python3 - "$JAR_FILE" "$PATCHED_JAR" <<'PYEOF'
+import struct, sys, zipfile, zlib
+
+src, dst = sys.argv[1], sys.argv[2]
+def make_chunk(chunk_type, data):
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", zlib.crc32(chunk_type + data) & 0xFFFFFFFF)
+
+ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0) # 1x1 8-bit RGBA
+idat = zlib.compress(b"\x00\x00\x00\x00\x00")        # filter 0 + transparent pixel
+transparent_png = b"\x89PNG\r\n\x1a\n" + make_chunk(b"IHDR", ihdr) + make_chunk(b"IDAT", idat) + make_chunk(b"IEND", b"")
+
+targets = {
+    "x1/button/btn_B.png", "x1/button/btn_C.png", "x1/button/btn_G.png",
+    "x1/button/btn_J.png", "x1/button/btn_K.png", "x1/button/btn_L.png",
+    "x1/button/btn_P.png", "x1/button/btn_S.png", "x1/button/btn_X.png",
+    "x1/button/btn_Z.png",
+}
+replaced = 0
+with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
+    for info in zin.infolist():
+        out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+        out_info.compress_type = info.compress_type
+        out_info.external_attr = info.external_attr
+        if info.filename in targets:
+            data = transparent_png
+            replaced += 1
+        else:
+            data = zin.read(info.filename)
+        zout.writestr(out_info, data)
+if replaced == 0:
+    sys.exit(2)
+print(f"[EMU] Hidden {replaced} floating shortcut button icon(s) -> {dst}")
+PYEOF
+        then
+            JAR_FILE="$PATCHED_JAR"
+        else
+            rm -f "$PATCHED_JAR" 2>/dev/null || true
+        fi
+    fi
+
     echo "[EMU] Starting game ROM: $JAR_FILE"
     exec java "${JAVA_OPTS[@]}" -jar /app/microemulator.jar --rms file "$JAR_FILE"
 fi

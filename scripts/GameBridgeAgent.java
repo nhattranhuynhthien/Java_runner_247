@@ -174,6 +174,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile Thread cleanBagThread = null;
     private static volatile String lastXmapError = "";
     private static volatile String lastLoginError = "";
+    private static volatile String lastLoginUser = ""; // in-memory only; never persisted or logged
+    private static volatile String lastLoginPass = ""; // in-memory only; never persisted or logged
+    private static volatile int lastLoginServer = 0;
+    private static volatile long disconnectedSinceMs = 0L;
+    private static volatile long lastReconnectAttemptMs = 0L;
+    private static volatile int reconnectAttempts = 0;
 
     private static class TrashEntry {
         final int id;
@@ -393,6 +399,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                           ",\"zone\":" + autoFarmZone +
                           ",\"mode\":\"" + escapeJson(modeVal) + "\"" +
                           ",\"auto_clean\":" + autoCleanBag +
+                          ",\"server\":" + lastLoginServer +
                           ",\"updated_at\":" + System.currentTimeMillis() + "}";
             byte[] payload = json.getBytes("UTF-8");
             tmp = new File(f.getAbsolutePath() + ".tmp");
@@ -441,9 +448,13 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             } else if (s.contains("\"auto_clean\":true") || s.contains("\"auto_clean\": true")) {
                 autoCleanBag = true;
             }
+            int savedSv = extractIntJson(s, "server", 0);
+            if (savedSv > 0) {
+                lastLoginServer = savedSv;
+            }
             System.out.println("[BRIDGE] Loaded persisted AutoFarm state: active=" + autoFarmActive +
                                ", map=" + autoFarmMap + ", zone=" + autoFarmZone + ", mode=" + autoFarmMode +
-                               ", auto_clean=" + autoCleanBag);
+                               ", auto_clean=" + autoCleanBag + ", server=" + lastLoginServer);
             loadTrashList();
         } catch (Throwable t) {
             System.out.println("[BRIDGE] loadAutoFarmState error: " + t);
@@ -2230,6 +2241,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             final String cleanUser = (username != null) ? username.trim().toLowerCase(Locale.ROOT) : "";
             final String cleanPass = (password != null) ? password.trim() : "";
 
+            // Remember credentials in memory only (never write passwords to disk or logs) for auto-reconnect after maintenance
+            if (!cleanUser.isEmpty() && !cleanPass.isEmpty()) {
+                lastLoginUser = cleanUser;
+                lastLoginPass = cleanPass;
+            }
+            if (serverNum > 0 && lastLoginServer != serverNum) {
+                lastLoginServer = serverNum;
+                saveAutoFarmState();
+            }
+
             // 1. Validate & apply target server host/port/language/label BEFORE spawning worker
             // so caller can fall back cleanly to emulator restart if server arrays aren't ready yet.
             if (serverNum > 0) {
@@ -2280,6 +2301,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             Class<?> clsCJ = getGameClass("nro.cJ");
             Class<?> clsE = getGameClass("nro.e");
             stopXmap();
+            dismissDialog();
             // Disconnect active session & switch to LoginScr
             if (clsE != null) {
                 Method mH = getTypedMethod(clsE, "h", true, void.class);
@@ -4172,7 +4194,71 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 Map<String, Object> st = getStatus();
                 boolean inGame = Boolean.TRUE.equals(st.get("in_game"));
                 if (!inGame) {
+                    // Keep built-in Auto-Login (nro.e.c) and Save-Zone (nro.e.d) active while disconnected
+                    // WITHOUT calling ensureModControllerInitialized() / nro.F.a() before GameScr is ready.
+                    try {
+                        Class<?> clsE = getGameClass("nro.e");
+                        if (clsE != null) {
+                            Field fC = getTypedField(clsE, "c", boolean.class);
+                            if (fC != null) fC.setBoolean(null, true);
+                            Field fD = getTypedField(clsE, "d", boolean.class);
+                            if (fD != null) fD.setBoolean(null, true);
+                        }
+                    } catch (Throwable ignored) {}
+
+                    Thread activeLogin = directLoginThread;
+                    if (activeLogin != null && activeLogin.isAlive()) {
+                        continue;
+                    }
+
+                    long nowDc = System.currentTimeMillis();
+                    if (disconnectedSinceMs == 0L) {
+                        disconnectedSinceMs = nowDc;
+                        System.out.println("[WATCHDOG] Detected disconnect / maintenance screen. Waiting before auto-reconnect...");
+                    }
+                    long dcElapsedMs = nowDc - disconnectedSinceMs;
+                    if (dcElapsedMs < 12000L) {
+                        continue;
+                    }
+                    long retryCooldownMs = (reconnectAttempts < 3) ? 25000L : 60000L;
+                    if (lastReconnectAttemptMs == 0L || (nowDc - lastReconnectAttemptMs >= retryCooldownMs)) {
+                        lastReconnectAttemptMs = nowDc;
+                        reconnectAttempts++;
+                        int targetSv = lastLoginServer;
+                        if (targetSv <= 0 && (st.get("server_num") instanceof Number)) {
+                            targetSv = ((Number) st.get("server_num")).intValue();
+                        }
+                        dismissDialog();
+                        String uMem = lastLoginUser;
+                        String pMem = lastLoginPass;
+                        boolean hasMemCreds = (uMem != null && !uMem.isEmpty() && pMem != null && !pMem.isEmpty());
+                        System.out.println("[WATCHDOG] Auto-reconnecting after maintenance/disconnect (attempt #" + reconnectAttempts +
+                                           ", offline=" + (dcElapsedMs / 1000L) + "s, server=" + targetSv +
+                                           ", mode=" + (hasMemCreds ? "memory_creds" : "saved_rms") + ")...");
+                        if (hasMemCreds) {
+                            directLogin(uMem, pMem, targetSv);
+                        } else {
+                            directLogin("", "", targetSv);
+                        }
+                    }
                     continue;
+                }
+
+                if (disconnectedSinceMs != 0L) {
+                    long downSec = (System.currentTimeMillis() - disconnectedSinceMs) / 1000L;
+                    System.out.println("[WATCHDOG] Reconnected to game successfully (was offline " + downSec + "s, attempts=" + reconnectAttempts + ").");
+                    disconnectedSinceMs = 0L;
+                    lastReconnectAttemptMs = 0L;
+                    reconnectAttempts = 0;
+                }
+
+                // Persist active server number whenever in-game so restart + maintenance reconnect hits the exact server
+                if (st.get("server_num") instanceof Number) {
+                    int liveSv = ((Number) st.get("server_num")).intValue();
+                    if (liveSv > 0 && liveSv != lastLoginServer) {
+                        lastLoginServer = liveSv;
+                        saveAutoFarmState();
+                    }
                 }
 
                 // Always keep Hùng Hero's built-in Auto-Login (nro.e.c) and Save-Zone (nro.e.d) active once in-game
@@ -4395,6 +4481,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         status.put("autofarm_map", autoFarmMap);
         status.put("autofarm_zone", autoFarmZone);
         status.put("autofarm_mode", autoFarmMode);
+        long dcSince = disconnectedSinceMs;
+        status.put("reconnecting", autoFarmActive && dcSince > 0L);
+        status.put("reconnect_attempts", reconnectAttempts);
+        status.put("disconnected_sec", (dcSince > 0L) ? Math.max(0L, (System.currentTimeMillis() - dcSince) / 1000L) : 0L);
 
         // Expose active server selection & live server list from nro.ak / nro.hero68
         try {
@@ -5482,7 +5572,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             } else {
                                 // Already at target map (or keeping current map): apply flags immediately
                                 applyFarmModeFlags(mode);
-                                setModFlag("locdo", true);
+                                setModFlag("locdo", !autoCleanBag);
                                 setModFlag("anhat", true);
                                 executeModAction("s20");
                             }
