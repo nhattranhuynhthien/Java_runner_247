@@ -166,12 +166,208 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile long lastCleanFailMs = 0L;
     private static volatile int bagCleanedCount = 0;
     private static volatile String lastCleanStatus = "";
+    private static volatile String lastTrashError = "";
+    private static volatile String lastBoxTransferError = "";
     private static volatile boolean farmFallbackActive = false;
     private static volatile long lastPeaUseMs = 0L;
     private static volatile long autoPickStuckSinceMs = 0L;
     private static volatile Thread cleanBagThread = null;
     private static volatile String lastXmapError = "";
     private static volatile String lastLoginError = "";
+
+    private static class TrashEntry {
+        final int id;
+        final String name;
+        final String action; // "sell" or "drop"
+        TrashEntry(int id, String name, String action) {
+            this.id = id;
+            this.name = (name != null && !name.trim().isEmpty()) ? name.trim() : ("Item #" + id);
+            this.action = "drop".equalsIgnoreCase(action) ? "drop" : "sell";
+        }
+    }
+    private static final Map<Integer, TrashEntry> trashList = new LinkedHashMap<Integer, TrashEntry>();
+    private static volatile boolean trashListLoaded = false;
+
+    private static File getTrashListFile() {
+        File dataDir = new File("/data");
+        if (dataDir.exists() && dataDir.isDirectory() && dataDir.canWrite()) {
+            return new File(dataDir, "trash_items.json");
+        }
+        String home = System.getProperty("user.home", ".");
+        return new File(home, "trash_items.json");
+    }
+
+    public static synchronized void saveTrashList() {
+        FileOutputStream fos = null;
+        File tmp = null;
+        try {
+            File f = getTrashListFile();
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) parent.mkdirs();
+            StringBuilder sb = new StringBuilder("[");
+            boolean first = true;
+            for (TrashEntry e : trashList.values()) {
+                if (!first) sb.append(",");
+                first = false;
+                sb.append("{\"id\":").append(e.id)
+                  .append(",\"name\":\"").append(escapeJson(e.name)).append("\"")
+                  .append(",\"action\":\"").append(escapeJson(e.action)).append("\"}");
+            }
+            sb.append("]");
+            byte[] payload = sb.toString().getBytes("UTF-8");
+            tmp = new File(f.getAbsolutePath() + ".tmp");
+            fos = new FileOutputStream(tmp);
+            fos.write(payload);
+            fos.getFD().sync();
+            fos.close();
+            fos = null;
+            if (!tmp.renameTo(f)) {
+                fos = new FileOutputStream(f);
+                fos.write(payload);
+                fos.close();
+                fos = null;
+                tmp.delete();
+            }
+            tmp = null;
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] saveTrashList error: " + t);
+        } finally {
+            if (fos != null) try { fos.close(); } catch (Throwable ignored) {}
+            if (tmp != null && tmp.exists()) try { tmp.delete(); } catch (Throwable ignored) {}
+        }
+    }
+
+    public static synchronized void loadTrashList() {
+        if (trashListLoaded) return;
+        trashListLoaded = true;
+        BufferedReader br = null;
+        try {
+            File f = getTrashListFile();
+            if (!f.exists()) return;
+            br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            String s = sb.toString();
+            trashList.clear();
+            int pos = 0;
+            while (pos < s.length()) {
+                int objStart = s.indexOf('{', pos);
+                if (objStart < 0) break;
+                int objEnd = s.indexOf('}', objStart);
+                if (objEnd < 0) break;
+                String obj = s.substring(objStart, objEnd + 1);
+                int id = extractIntJson(obj, "id", -1);
+                String name = extractStrJson(obj, "name", "");
+                String action = extractStrJson(obj, "action", "sell");
+                if (id >= 0) {
+                    trashList.put(Integer.valueOf(id), new TrashEntry(id, name, action));
+                }
+                pos = objEnd + 1;
+            }
+            System.out.println("[BRIDGE] Loaded " + trashList.size() + " trash item rule(s).");
+        } catch (Throwable t) {
+            System.out.println("[BRIDGE] loadTrashList error: " + t);
+        } finally {
+            if (br != null) try { br.close(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static synchronized List<Map<String, Object>> getTrashListAsList() {
+        loadTrashList();
+        List<Map<String, Object>> out = new ArrayList<Map<String, Object>>(trashList.size());
+        for (TrashEntry e : trashList.values()) {
+            Map<String, Object> m = new LinkedHashMap<String, Object>();
+            m.put("id", e.id);
+            m.put("name", e.name);
+            m.put("action", e.action);
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static synchronized String getTrashActionById(int templateId) {
+        loadTrashList();
+        TrashEntry e = trashList.get(Integer.valueOf(templateId));
+        return (e != null) ? e.action : null;
+    }
+
+    private static Object findItemByTemplateIdInBagOrBox(int templateId) {
+        try {
+            Object myChar = getMyChar();
+            if (myChar == null) return null;
+            String[] fields = new String[]{"b", "c"};
+            for (int f = 0; f < fields.length; f++) {
+                Field fArr = getTypedFieldByTypeName(myChar.getClass(), fields[f], "nro.cD[]");
+                Object raw = (fArr != null) ? fArr.get(myChar) : null;
+                if (!(raw instanceof Object[])) continue;
+                Object[] arr = (Object[]) raw;
+                for (int i = 0; i < arr.length; i++) {
+                    Object it = arr[i];
+                    if (it == null) continue;
+                    Field fTpl = getTypedFieldByTypeName(it.getClass(), "a", "nro.cH");
+                    Object tpl = (fTpl != null) ? fTpl.get(it) : null;
+                    if (tpl == null) continue;
+                    Field fId = getTypedField(tpl.getClass(), "N", short.class);
+                    if (fId != null && (fId.getShort(tpl) & 0xFFFF) == templateId) {
+                        return it;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static synchronized boolean setTrashItem(int templateId, String name, String action) {
+        loadTrashList();
+        lastTrashError = "";
+        if (templateId < 0) {
+            lastTrashError = "ID vật phẩm không hợp lệ.";
+            return false;
+        }
+        String normAction = "drop".equalsIgnoreCase(action) ? "drop" : "sell";
+        String lowerName = (name != null) ? name.toLowerCase(Locale.ROOT) : "";
+        if (lowerName.contains("set kích hoạt") || lowerName.contains("[skh]")) {
+            lastTrashError = "Không được phép thêm đồ Set Kích Hoạt (SKH) vào danh sách rác.";
+            return false;
+        }
+        // Check actual live item in bag/box if present: hard-block SKH and SPL items
+        Object liveItem = findItemByTemplateIdInBagOrBox(templateId);
+        if (liveItem != null) {
+            if (isSkhItem(liveItem)) {
+                lastTrashError = "Vật phẩm này là đồ Set Kích Hoạt (SKH), không được phép bán hoặc vứt.";
+                return false;
+            }
+            if (hasStarOption(liveItem)) {
+                lastTrashError = "Vật phẩm này có Sao Pha Lê (SPL), không được phép đưa vào danh sách rác.";
+                return false;
+            }
+            try {
+                Field fTpl = getTypedFieldByTypeName(liveItem.getClass(), "a", "nro.cH");
+                Object tpl = (fTpl != null) ? fTpl.get(liveItem) : null;
+                Field fN = (tpl != null) ? getTypedField(tpl.getClass(), "b", String.class) : null;
+                if (fN != null && fN.get(tpl) != null) {
+                    name = String.valueOf(fN.get(tpl));
+                }
+            } catch (Throwable ignored) {}
+        }
+        trashList.put(Integer.valueOf(templateId), new TrashEntry(templateId, name, normAction));
+        saveTrashList();
+        lastCleanFailMs = 0L;
+        System.out.println("[BRIDGE] Trash rule set: id=" + templateId + " name=" + name + " action=" + normAction);
+        return true;
+    }
+
+    public static synchronized boolean removeTrashItem(int templateId) {
+        loadTrashList();
+        TrashEntry removed = trashList.remove(Integer.valueOf(templateId));
+        if (removed != null) {
+            saveTrashList();
+            System.out.println("[BRIDGE] Trash rule removed: id=" + templateId + " (" + removed.name + ")");
+            return true;
+        }
+        return false;
+    }
 
     private static File getStateFile() {
         File dataDir = new File("/data");
@@ -248,6 +444,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             System.out.println("[BRIDGE] Loaded persisted AutoFarm state: active=" + autoFarmActive +
                                ", map=" + autoFarmMap + ", zone=" + autoFarmZone + ", mode=" + autoFarmMode +
                                ", auto_clean=" + autoCleanBag);
+            loadTrashList();
         } catch (Throwable t) {
             System.out.println("[BRIDGE] loadAutoFarmState error: " + t);
         } finally {
@@ -3222,21 +3419,86 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     }
 
     // Ultra-conservative trash filter: only plain mob-drop gear (type 0..4), NEVER SKH, upgraded, SPL, locked, timed, or special items.
-    private static boolean isTrashGearSafeToSell(Object item) {
+    private static boolean isSkhItem(Object item) {
         if (item == null) return false;
         try {
             Class<?> clsCD = getGameClass("nro.cD");
             Method isSkhMeth = (clsCD != null) ? getTypedMethod(clsCD, "b", true, boolean.class, clsCD) : null;
             if (isSkhMeth != null && Boolean.TRUE.equals(isSkhMeth.invoke(null, item))) {
-                return false;
+                return true;
             }
+            Field fOpts = getTypedFieldByTypeName(item.getClass(), "b", "nro.cF[]");
+            Object rawOpts = (fOpts != null) ? fOpts.get(item) : null;
+            if (rawOpts instanceof Object[]) {
+                Object[] opts = (Object[]) rawOpts;
+                for (int j = 0; j < opts.length; j++) {
+                    Object opt = opts[j];
+                    if (opt == null) continue;
+                    Field fOptTpl = getTypedFieldByTypeName(opt.getClass(), "a", "nro.cG");
+                    Object optTpl = (fOptTpl != null) ? fOptTpl.get(opt) : null;
+                    if (optTpl == null) continue;
+                    Field fHq = getTypedField(optTpl.getClass(), "hQ", int.class);
+                    int optId = (fHq != null) ? fHq.getInt(optTpl) : -1;
+                    if (optId >= 127 && optId <= 144) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean hasStarOption(Object item) {
+        if (item == null) return false;
+        try {
+            Field fOpts = getTypedFieldByTypeName(item.getClass(), "b", "nro.cF[]");
+            Object rawOpts = (fOpts != null) ? fOpts.get(item) : null;
+            if (rawOpts instanceof Object[]) {
+                Object[] opts = (Object[]) rawOpts;
+                for (int j = 0; j < opts.length; j++) {
+                    Object opt = opts[j];
+                    if (opt == null) continue;
+                    Field fOptTpl = getTypedFieldByTypeName(opt.getClass(), "a", "nro.cG");
+                    Object optTpl = (fOptTpl != null) ? fOptTpl.get(opt) : null;
+                    if (optTpl == null) continue;
+                    Field fHq = getTypedField(optTpl.getClass(), "hQ", int.class);
+                    int optId = (fHq != null) ? fHq.getInt(optTpl) : -1;
+                    Field fParam = getTypedField(opt.getClass(), "bA", int.class);
+                    int param = (fParam != null) ? fParam.getInt(opt) : 0;
+                    if (optId == 102 && param > 0) return true;
+                    if (optId == 107 && param > 0) return true;
+                    Field fOptName = getTypedField(optTpl.getClass(), "b", String.class);
+                    String optLower = (fOptName != null && fOptName.get(optTpl) != null)
+                        ? String.valueOf(fOptName.get(optTpl)).toLowerCase(Locale.ROOT) : "";
+                    if ((optLower.contains("sao pha lê") || optLower.contains("spl")) && param > 0) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    // Determine trash action ("drop" or "sell") for an item, or null if protected/not trash.
+    // HARD RULE: Never allow selling or dropping Set Kích Hoạt (SKH) or Sao Pha Lê (SPL) items.
+    private static String getTrashActionForItem(Object item) {
+        if (item == null) return null;
+        try {
+            if (isSkhItem(item) || hasStarOption(item)) return null;
+
             Field fTpl = getTypedFieldByTypeName(item.getClass(), "a", "nro.cH");
             Object tpl = (fTpl != null) ? fTpl.get(item) : null;
-            if (tpl == null) return false;
+            if (tpl == null) return null;
 
+            Field fId = getTypedField(tpl.getClass(), "N", short.class);
+            int itemId = (fId != null) ? (fId.getShort(tpl) & 0xFFFF) : -1;
+            String customAction = getTrashActionById(itemId);
+            if (customAction != null) {
+                return customAction;
+            }
+
+            // Default safe auto-trash rule: plain mob-drop gear (type 0..4), 0 SPL, non-SKH, non-locked, non-upgraded, non-special
             Field fType = getTypedField(tpl.getClass(), "aJ", byte.class);
             int itemType = (fType != null) ? fType.getByte(tpl) : -1;
-            if (itemType < 0 || itemType > 4) return false; // Only Áo(0), Quần(1), Găng(2), Giày(3), Rada(4)
+            if (itemType < 0 || itemType > 4) return null;
 
             Field fName = getTypedField(tpl.getClass(), "b", String.class);
             String nameLower = (fName != null && fName.get(tpl) != null)
@@ -3247,7 +3509,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 "tự động", "bông tai", "giáp tập", "lưỡng long", "đại thiên"
             };
             for (int i = 0; i < keepWords.length; i++) {
-                if (nameLower.contains(keepWords[i])) return false;
+                if (nameLower.contains(keepWords[i])) return null;
             }
 
             Field fOpts = getTypedFieldByTypeName(item.getClass(), "b", "nro.cF[]");
@@ -3262,24 +3524,25 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     if (optTpl == null) continue;
                     Field fHq = getTypedField(optTpl.getClass(), "hQ", int.class);
                     int optId = (fHq != null) ? fHq.getInt(optTpl) : -1;
-                    // Never sell SKH (127..144), untradeable (30), upgraded (72), timed (93), SPL (102/107)
-                    if ((optId >= 127 && optId <= 144) || optId == 30 || optId == 72 || optId == 93 || optId == 102 || optId == 107) {
-                        return false;
-                    }
+                    // Protect untradeable (30), upgraded (72), timed (93)
+                    if (optId == 30 || optId == 72 || optId == 93) return null;
                     Field fOptName = getTypedField(optTpl.getClass(), "b", String.class);
                     String optLower = (fOptName != null && fOptName.get(optTpl) != null)
                         ? String.valueOf(fOptName.get(optTpl)).toLowerCase(Locale.ROOT) : "";
                     if (optLower.contains("không giao dịch") || optLower.contains("hạn sử dụng") ||
-                        optLower.contains("sao pha lê") || optLower.contains("kích hoạt") ||
-                        optLower.contains("cấp độ") || optLower.contains("spl")) {
-                        return false;
+                        optLower.contains("kích hoạt") || optLower.contains("cấp độ")) {
+                        return null;
                     }
                 }
             }
-            return true;
+            return "sell";
         } catch (Throwable t) {
-            return false;
+            return null;
         }
+    }
+
+    private static boolean isTrashGearSafeToSell(Object item) {
+        return getTrashActionForItem(item) != null;
     }
 
     private static List<Integer> findTrashSlotsInBag() {
@@ -3292,7 +3555,25 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             if (!(rawBag instanceof Object[])) return slots;
             Object[] bag = (Object[]) rawBag;
             for (int i = 0; i < bag.length; i++) {
-                if (bag[i] != null && isTrashGearSafeToSell(bag[i])) {
+                if (bag[i] != null && getTrashActionForItem(bag[i]) != null) {
+                    slots.add(Integer.valueOf(i));
+                }
+            }
+        } catch (Throwable ignored) {}
+        return slots;
+    }
+
+    private static List<Integer> findTrashSlotsByAction(String targetAction) {
+        List<Integer> slots = new ArrayList<Integer>();
+        try {
+            Object myChar = getMyChar();
+            if (myChar == null) return slots;
+            Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+            Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
+            if (!(rawBag instanceof Object[])) return slots;
+            Object[] bag = (Object[]) rawBag;
+            for (int i = 0; i < bag.length; i++) {
+                if (bag[i] != null && targetAction.equals(getTrashActionForItem(bag[i]))) {
                     slots.add(Integer.valueOf(i));
                 }
             }
@@ -3301,30 +3582,33 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     }
 
     public static synchronized boolean startCleanBagWorker(final boolean manual) {
-        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 35000L)) {
-            lastCleanStatus = "Đang dọn đồ rác...";
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 40000L)) {
+            lastCleanStatus = "Đang xử lý dọn đồ / chuyển rương...";
             return true;
         }
-        final List<Integer> initialTrash = findTrashSlotsInBag();
-        if (initialTrash.isEmpty()) {
-            lastCleanStatus = "Không có đồ rác thường (không phải SKH) để dọn.";
+        final List<Integer> initialDrop = findTrashSlotsByAction("drop");
+        final List<Integer> initialSell = findTrashSlotsByAction("sell");
+        if (initialDrop.isEmpty() && initialSell.isEmpty()) {
+            lastCleanStatus = "Không có vật phẩm rác hợp lệ (không phải SKH / SPL) để dọn.";
             return false;
         }
         cleaningBag = true;
         cleaningBagSinceMs = System.currentTimeMillis();
         lastCleanAttemptMs = cleaningBagSinceMs;
-        lastCleanStatus = "Đang chuẩn bị dọn " + initialTrash.size() + " món đồ rác...";
+        lastCleanStatus = "Đang dọn: " + initialDrop.size() + " vứt tại map, " + initialSell.size() + " bán tại làng...";
 
         Thread t = new Thread(new Runnable() {
             public void run() {
+                int dropped = 0;
                 int sold = 0;
+                int returnMap = -1;
+                int origMap = -1;
                 try {
                     Object myChar = getMyChar();
                     if (myChar == null) {
                         lastCleanStatus = "Chưa vào game.";
                         return;
                     }
-                    // Home village map: Trái Đất(0)->0, Namếc(1)->7, Xayda(2)->14 (myChar.hH * 7)
                     int gender = 0;
                     Field fGender = getTypedField(myChar.getClass(), "hH", int.class);
                     if (fGender != null) {
@@ -3335,29 +3619,286 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                     Class<?> clsAv = getGameClass("nro.av");
                     Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
-                    int curMap = (fH != null) ? fH.getInt(null) : -1;
+                    origMap = (fH != null) ? fH.getInt(null) : -1;
+                    returnMap = (autoFarmMap >= 0) ? autoFarmMap : origMap;
 
-                    pauseAutoForTravel(homeMap);
-                    if (curMap != homeMap) {
-                        lastCleanStatus = "Đang bay về làng (Map " + homeMap + ") để bán " + initialTrash.size() + " món rác...";
-                        travelToMap(homeMap);
-                        long deadline = System.currentTimeMillis() + 18000L;
-                        while (running && System.currentTimeMillis() < deadline) {
-                            Thread.sleep(600);
-                            curMap = (fH != null) ? fH.getInt(null) : -1;
-                            if (curMap == homeMap) break;
-                        }
-                    }
-
-                    if (curMap != homeMap) {
-                        lastCleanStatus = "Chưa về được làng (Map " + homeMap + ") để bán rác.";
-                        System.out.println("[CLEAN_BAG] Timed out flying to home map " + homeMap);
+                    Class<?> clsAm = getGameClass("nro.am");
+                    Method mAmA = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
+                    Object amInst = (mAmA != null) ? mAmA.invoke(null) : null;
+                    if (amInst == null) {
+                        lastCleanStatus = "Không tìm thấy nro.am để gửi lệnh dọn đồ.";
+                        lastCleanFailMs = System.currentTimeMillis();
                         return;
                     }
 
-                    // Wait briefly for map NPCs to settle, then teleport to the village Shop NPC (Bunma=7, Dende=8, Appule=9)
+                    Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+                    Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
+                    if (!(rawBag instanceof Object[])) return;
+                    Object[] bag = (Object[]) rawBag;
+
+                    boolean anyDropFailed = false;
+                    // Step 1: Drop items marked "drop" RIGHT AT the current map (NO trip back to Home village!)
+                    List<Integer> dropNow = findTrashSlotsByAction("drop");
+                    if (!dropNow.isEmpty()) {
+                        Method mDrop = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, byte.class, short.class);
+                        if (mDrop != null) {
+                            for (int i = dropNow.size() - 1; i >= 0 && running; i--) {
+                                int slot = dropNow.get(i).intValue();
+                                if (slot < 0 || slot >= bag.length) continue;
+                                Object itemBefore = bag[slot];
+                                if (itemBefore == null || !"drop".equals(getTrashActionForItem(itemBefore))) continue;
+                                mDrop.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Byte.valueOf((byte) slot), Short.valueOf((short) -1));
+                                Thread.sleep(200);
+                                mDrop.invoke(amInst, Byte.valueOf((byte) 2), Byte.valueOf((byte) 1), Byte.valueOf((byte) slot), Short.valueOf((short) -1));
+                                boolean confirmed = false;
+                                long deadline = System.currentTimeMillis() + 1400L;
+                                while (System.currentTimeMillis() < deadline) {
+                                    Thread.sleep(200);
+                                    rawBag = fBag.get(myChar);
+                                    if (rawBag instanceof Object[]) {
+                                        Object[] curBag = (Object[]) rawBag;
+                                        if (slot >= curBag.length || curBag[slot] != itemBefore) {
+                                            confirmed = true;
+                                            bag = curBag;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (confirmed) {
+                                    dropped++;
+                                    bagCleanedCount++;
+                                    Thread.sleep(220);
+                                } else {
+                                    anyDropFailed = true;
+                                    System.out.println("[CLEAN_BAG] Server did not drop bag slot " + (slot + 1) + " on map " + origMap);
+                                    break;
+                                }
+                            }
+                        } else {
+                            anyDropFailed = true;
+                        }
+                    }
+
+                    // Step 2: Sell items marked "sell" at Home village (only travel home if sellSlots is non-empty!)
+                    boolean anySellFailed = false;
+                    boolean traveledHome = false;
+                    List<Integer> sellNow = findTrashSlotsByAction("sell");
+                    if (!sellNow.isEmpty()) {
+                        int curMap = (fH != null) ? fH.getInt(null) : -1;
+                        if (curMap != homeMap) {
+                            traveledHome = true;
+                            pauseAutoForTravel(homeMap);
+                            lastCleanStatus = "Đang về làng (Map " + homeMap + ") để bán " + sellNow.size() + " món rác...";
+                            travelToMap(homeMap);
+                            long deadline = System.currentTimeMillis() + 18000L;
+                            while (running && System.currentTimeMillis() < deadline) {
+                                Thread.sleep(600);
+                                curMap = (fH != null) ? fH.getInt(null) : -1;
+                                if (curMap == homeMap) break;
+                            }
+                        }
+                        if (curMap == homeMap) {
+                            Thread.sleep(700);
+                            int shopNpcId = 7 + gender;
+                            try {
+                                Class<?> clsCt = getGameClass("nro.ct");
+                                Class<?> clsF = getGameClass("nro.F");
+                                Field fNpcs = (clsCt != null) ? getTypedFieldByTypeName(clsCt, "aa", "nro.cS") : null;
+                                Vector npcs = (fNpcs != null) ? (Vector) fNpcs.get(null) : null;
+                                Method mTp = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
+                                if (npcs != null && mTp != null) {
+                                    int tx = -1, ty = -1;
+                                    for (int ni = 0; ni < npcs.size(); ni++) {
+                                        Object npc = npcs.elementAt(ni);
+                                        if (npc == null) continue;
+                                        Field fNpcTpl = getTypedFieldByTypeName(npc.getClass(), "a", "nro.cW");
+                                        Object npcTpl = (fNpcTpl != null) ? fNpcTpl.get(npc) : null;
+                                        Field fId = (npcTpl != null) ? getTypedField(npcTpl.getClass(), "bA", int.class) : null;
+                                        int nid = (fId != null) ? fId.getInt(npcTpl) : -1;
+                                        if (nid == shopNpcId || nid == 7 || nid == 8 || nid == 9) {
+                                            Field fX = getTypedField(npc.getClass(), "gv", int.class);
+                                            Field fY = getTypedField(npc.getClass(), "gA", int.class);
+                                            if (fX != null && fY != null) {
+                                                tx = fX.getInt(npc);
+                                                ty = fY.getInt(npc);
+                                                if (nid == shopNpcId) break;
+                                            }
+                                        }
+                                    }
+                                    if (tx >= 0 && ty >= 0) {
+                                        mTp.invoke(null, Integer.valueOf(tx), Integer.valueOf(ty));
+                                        Thread.sleep(500);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+
+                            Method mSell = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class);
+                            if (mSell != null) {
+                                sellNow = findTrashSlotsByAction("sell");
+                                for (int i = sellNow.size() - 1; i >= 0 && running; i--) {
+                                    int slot = sellNow.get(i).intValue();
+                                    if (slot < 0 || slot >= bag.length) continue;
+                                    Object itemBefore = bag[slot];
+                                    if (itemBefore == null || !"sell".equals(getTrashActionForItem(itemBefore))) continue;
+                                    mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
+                                    Thread.sleep(260);
+                                    mSell.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
+                                    boolean confirmed = false;
+                                    long confirmDeadline = System.currentTimeMillis() + 1400L;
+                                    while (System.currentTimeMillis() < confirmDeadline) {
+                                        Thread.sleep(200);
+                                        rawBag = fBag.get(myChar);
+                                        if (rawBag instanceof Object[]) {
+                                            Object[] curBag = (Object[]) rawBag;
+                                            if (slot >= curBag.length || curBag[slot] != itemBefore) {
+                                                confirmed = true;
+                                                bag = curBag;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (confirmed) {
+                                        sold++;
+                                        bagCleanedCount++;
+                                        Thread.sleep(250);
+                                    } else {
+                                        anySellFailed = true;
+                                        break;
+                                    }
+                                }
+                            } else {
+                                anySellFailed = true;
+                            }
+                        } else {
+                            anySellFailed = true;
+                        }
+                    }
+
+                    boolean anyFailed = anyDropFailed || anySellFailed;
+                    if (anyFailed && dropped == 0 && sold == 0) {
+                        lastCleanFailMs = System.currentTimeMillis();
+                        lastCleanStatus = "Chưa vứt/bán được đồ rác (chờ 5 phút thử lại).";
+                    } else if (anyFailed) {
+                        lastCleanFailMs = System.currentTimeMillis();
+                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món, phần còn lại tạm chờ 5 phút.";
+                    } else {
+                        lastCleanFailMs = 0L;
+                        lastCleanStatus = "Đã dọn: vứt " + dropped + " tại map, bán " + sold + " tại làng.";
+                    }
+                    System.out.println("[CLEAN_BAG] dropped=" + dropped + " sold=" + sold + " (manual=" + manual + ", anyFailed=" + anyFailed + ")");
+
+                    // Goback immediately if we traveled home while autoFarmActive is off
+                    if (traveledHome && !autoFarmActive && returnMap >= 0) {
+                        int nowMap = (fH != null) ? fH.getInt(null) : -1;
+                        if (nowMap != returnMap) travelToMap(returnMap);
+                    }
+                } catch (Throwable ex) {
+                    lastCleanStatus = "Lỗi dọn rương: " + ex.getMessage();
+                    System.out.println("[CLEAN_BAG] error: " + ex);
+                } finally {
+                    cleaningBag = false;
+                    cleaningBagSinceMs = 0L;
+                    lastWatchdogTravelMs = 0L;
+                }
+            }
+        }, "NRO-CleanBag-Worker");
+        t.setDaemon(true);
+        cleanBagThread = t;
+        t.start();
+        return true;
+    }
+
+    // Move an item between bag and chest (direction: "to_box" or "from_box").
+    // Flies to House (21 + gender), executes nro.am.d(type, slot), confirms change, then gobacks to previous map!
+    public static synchronized boolean startBoxTransferWorker(final String direction, final int slot1Based, final int templateId) {
+        lastBoxTransferError = "";
+        final boolean toBox = "to_box".equalsIgnoreCase(direction) || "bag_to_box".equalsIgnoreCase(direction);
+        final boolean fromBox = "from_box".equalsIgnoreCase(direction) || "box_to_bag".equalsIgnoreCase(direction);
+        if (!toBox && !fromBox) {
+            lastBoxTransferError = "Hướng chuyển không hợp lệ (chỉ hỗ trợ to_box / from_box).";
+            return false;
+        }
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 40000L)) {
+            lastBoxTransferError = "Đang xử lý dọn đồ hoặc chuyển rương khác, vui lòng chờ vài giây.";
+            return false;
+        }
+        if (!isMidletLoaded() || getMyChar() == null) {
+            lastBoxTransferError = "Chưa vào game.";
+            return false;
+        }
+        cleaningBag = true;
+        cleaningBagSinceMs = System.currentTimeMillis();
+        lastCleanStatus = toBox ? "Đang chuẩn bị cất vật phẩm vào rương..." : "Đang chuẩn bị lấy vật phẩm từ rương...";
+
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                int returnMap = -1;
+                int returnZone = -1;
+                try {
+                    Object myChar = getMyChar();
+                    if (myChar == null) return;
+                    int gender = 0;
+                    Field fGender = getTypedField(myChar.getClass(), "hH", int.class);
+                    if (fGender != null) {
+                        int g = fGender.getInt(myChar);
+                        if (g >= 0 && g <= 2) gender = g;
+                    }
+                    int houseMap = 21 + gender; // 21: Nhà Gôhan, 22: Nhà Moori, 23: Nhà Broly
+
+                    Class<?> clsAv = getGameClass("nro.av");
+                    Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
+                    Field fJ = (clsAv != null) ? getTypedField(clsAv, "j", int.class) : null;
+                    int origMap = (fH != null) ? fH.getInt(null) : -1;
+                    int origZone = (fJ != null) ? fJ.getInt(null) : -1;
+                    returnMap = (autoFarmMap >= 0) ? autoFarmMap : origMap;
+                    returnZone = (autoFarmZone >= 0) ? autoFarmZone : origZone;
+
+                    Field fSrc = getTypedFieldByTypeName(myChar.getClass(), toBox ? "b" : "c", "nro.cD[]");
+                    Object rawSrc = (fSrc != null) ? fSrc.get(myChar) : null;
+                    if (!(rawSrc instanceof Object[])) {
+                        lastCleanStatus = toBox ? "Chưa đọc được hành trang." : "Chưa đồng bộ rương đồ.";
+                        return;
+                    }
+                    Object[] src = (Object[]) rawSrc;
+                    int slot = slot1Based - 1;
+                    if (slot < 0 || slot >= src.length || src[slot] == null ||
+                        (templateId >= 0 && getItemTemplateIdSafe(src[slot]) != templateId)) {
+                        slot = -1;
+                        if (templateId >= 0) {
+                            for (int i = 0; i < src.length; i++) {
+                                if (src[i] != null && getItemTemplateIdSafe(src[i]) == templateId) {
+                                    slot = i;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (slot < 0) {
+                        lastCleanStatus = "Không tìm thấy vật phẩm cần chuyển.";
+                        return;
+                    }
+                    Object itemBefore = src[slot];
+                    String itemName = getItemNameSafe(itemBefore);
+
+                    pauseAutoForTravel(houseMap);
+                    int curMap = (fH != null) ? fH.getInt(null) : -1;
+                    if (curMap != houseMap) {
+                        lastCleanStatus = "Đang về nhà (Map " + houseMap + ") để " + (toBox ? "cất " : "lấy ") + itemName + "...";
+                        travelToMap(houseMap);
+                        long deadline = System.currentTimeMillis() + 20000L;
+                        while (running && System.currentTimeMillis() < deadline) {
+                            Thread.sleep(600);
+                            curMap = (fH != null) ? fH.getInt(null) : -1;
+                            if (curMap == houseMap) break;
+                        }
+                    }
+                    if (curMap != houseMap) {
+                        lastCleanStatus = "Chưa về được nhà (Map " + houseMap + ").";
+                        return;
+                    }
+
                     Thread.sleep(700);
-                    int shopNpcId = 7 + gender;
+                    // Teleport to chest NPC (templateId == 3) or first NPC inside the house
                     try {
                         Class<?> clsCt = getGameClass("nro.ct");
                         Class<?> clsF = getGameClass("nro.F");
@@ -3373,100 +3914,119 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                 Object npcTpl = (fNpcTpl != null) ? fNpcTpl.get(npc) : null;
                                 Field fId = (npcTpl != null) ? getTypedField(npcTpl.getClass(), "bA", int.class) : null;
                                 int nid = (fId != null) ? fId.getInt(npcTpl) : -1;
-                                if (nid == shopNpcId || nid == 7 || nid == 8 || nid == 9) {
-                                    Field fX = getTypedField(npc.getClass(), "gv", int.class);
-                                    Field fY = getTypedField(npc.getClass(), "gA", int.class);
-                                    if (fX != null && fY != null) {
+                                Field fX = getTypedField(npc.getClass(), "gv", int.class);
+                                Field fY = getTypedField(npc.getClass(), "gA", int.class);
+                                if (fX != null && fY != null) {
+                                    if (tx < 0) {
                                         tx = fX.getInt(npc);
                                         ty = fY.getInt(npc);
-                                        if (nid == shopNpcId) break;
+                                    }
+                                    if (nid == 3) {
+                                        tx = fX.getInt(npc);
+                                        ty = fY.getInt(npc);
+                                        break;
                                     }
                                 }
                             }
                             if (tx >= 0 && ty >= 0) {
                                 mTp.invoke(null, Integer.valueOf(tx), Integer.valueOf(ty));
-                                System.out.println("[CLEAN_BAG] Teleported to village shop NPC at (" + tx + ", " + ty + ")");
                                 Thread.sleep(500);
                             }
                         }
                     } catch (Throwable ignored) {}
 
+                    // Re-read slot in case shifting occurred
+                    rawSrc = fSrc.get(myChar);
+                    if (rawSrc instanceof Object[]) src = (Object[]) rawSrc;
+                    if (slot >= src.length || src[slot] == null) {
+                        lastCleanStatus = "Vật phẩm đã thay đổi vị trí trước khi chuyển.";
+                        return;
+                    }
+                    itemBefore = src[slot];
+
+                    // nro.am.d(byte type, byte id) -> cmd -40 (GET_ITEM): 1 = BAG->BOX, 0 = BOX->BAG
                     Class<?> clsAm = getGameClass("nro.am");
                     Method mAmA = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
                     Object amInst = (mAmA != null) ? mAmA.invoke(null) : null;
-                    Method mSell = (clsAm != null) ? getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class) : null;
-                    if (amInst == null || mSell == null) {
-                        lastCleanStatus = "Không tìm thấy hàm bán vật phẩm (nro.am.a).";
-                        lastCleanFailMs = System.currentTimeMillis();
+                    Method mGetItem = (clsAm != null) ? getTypedMethod(clsAm, "d", false, void.class, byte.class, byte.class) : null;
+                    if (amInst == null || mGetItem == null) {
+                        lastCleanStatus = "Không tìm thấy hàm chuyển rương (nro.am.d).";
                         return;
                     }
+                    byte typeByte = toBox ? (byte) 1 : (byte) 0;
+                    mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
 
-                    Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
-                    Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
-                    if (!(rawBag instanceof Object[])) return;
-                    Object[] bag = (Object[]) rawBag;
+                    boolean confirmed = false;
+                    long confirmDeadline = System.currentTimeMillis() + 1800L;
+                    while (System.currentTimeMillis() < confirmDeadline) {
+                        Thread.sleep(200);
+                        rawSrc = fSrc.get(myChar);
+                        if (rawSrc instanceof Object[]) {
+                            Object[] cur = (Object[]) rawSrc;
+                            if (slot >= cur.length || cur[slot] != itemBefore) {
+                                confirmed = true;
+                                break;
+                            }
+                        }
+                    }
 
-                    // Re-verify descending order so indexes remain exact, and ONLY count items actually removed from bag
-                    List<Integer> slotsNow = findTrashSlotsInBag();
-                    boolean anyFailed = false;
-                    for (int i = slotsNow.size() - 1; i >= 0 && running; i--) {
-                        int slot = slotsNow.get(i).intValue();
-                        if (slot < 0 || slot >= bag.length) continue;
-                        Object itemBefore = bag[slot];
-                        if (itemBefore == null || !isTrashGearSafeToSell(itemBefore)) continue;
-                        mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
-                        Thread.sleep(260);
-                        mSell.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
+                    if (confirmed) {
+                        lastCleanStatus = (toBox ? "Đã cất " : "Đã lấy ") + itemName +
+                            (returnMap >= 0 && returnMap != houseMap ? " — đang quay lại Map " + returnMap + "." : ".");
+                        System.out.println("[BOX_TRANSFER] Confirmed " + direction + " slot=" + (slot + 1) + " (" + itemName + ")");
+                    } else {
+                        lastCleanStatus = "Chưa " + (toBox ? "cất được " : "lấy được ") + itemName + " (có thể rương/hành trang đã đầy).";
+                        System.out.println("[BOX_TRANSFER] Server did not move " + direction + " slot=" + (slot + 1) + " (" + itemName + ")");
+                    }
 
-                        boolean confirmed = false;
-                        long confirmDeadline = System.currentTimeMillis() + 1400L;
-                        while (System.currentTimeMillis() < confirmDeadline) {
-                            Thread.sleep(200);
-                            rawBag = fBag.get(myChar);
-                            if (rawBag instanceof Object[]) {
-                                Object[] curBag = (Object[]) rawBag;
-                                if (slot >= curBag.length || curBag[slot] != itemBefore) {
-                                    confirmed = true;
-                                    bag = curBag;
+                    // Goback to previous map & zone immediately
+                    if (returnMap >= 0 && returnMap != houseMap) {
+                        travelToMap(returnMap);
+                        if (!autoFarmActive && returnZone >= 0) {
+                            long retDeadline = System.currentTimeMillis() + 16000L;
+                            while (running && System.currentTimeMillis() < retDeadline) {
+                                Thread.sleep(600);
+                                int nm = (fH != null) ? fH.getInt(null) : -1;
+                                if (nm == returnMap) {
+                                    executeModAction("k" + returnZone);
                                     break;
                                 }
                             }
                         }
-                        if (confirmed) {
-                            sold++;
-                            bagCleanedCount++;
-                            Thread.sleep(250);
-                        } else {
-                            anyFailed = true;
-                            System.out.println("[CLEAN_BAG] Server did not remove bag slot " + (slot + 1) + " at map " + homeMap + "; backing off 5m.");
-                            break;
-                        }
                     }
-                    if (anyFailed && sold == 0) {
-                        lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Map " + homeMap + ": chưa bán được đồ rác (chờ 5 phút thử lại).";
-                    } else if (anyFailed) {
-                        lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Đã bán " + sold + " món tại Map " + homeMap + ", tạm chờ 5 phút.";
-                    } else {
-                        lastCleanFailMs = 0L;
-                        lastCleanStatus = "Đã dọn " + sold + " món đồ rác tại làng (Map " + homeMap + ").";
-                    }
-                    System.out.println("[CLEAN_BAG] Confirmed sold " + sold + " safe trash item(s) at home map " + homeMap + " (manual=" + manual + ", anyFailed=" + anyFailed + ")");
                 } catch (Throwable ex) {
-                    lastCleanStatus = "Lỗi dọn rương: " + ex.getMessage();
-                    System.out.println("[CLEAN_BAG] error: " + ex);
+                    lastCleanStatus = "Lỗi chuyển rương: " + ex.getMessage();
+                    System.out.println("[BOX_TRANSFER] error: " + ex);
                 } finally {
                     cleaningBag = false;
                     cleaningBagSinceMs = 0L;
-                    lastWatchdogTravelMs = 0L; // Let watchdog immediately fly back to autoFarmMap
+                    lastWatchdogTravelMs = 0L;
                 }
             }
-        }, "NRO-CleanBag-Worker");
+        }, "NRO-BoxTransfer-Worker");
         t.setDaemon(true);
-        cleanBagThread = t;
         t.start();
         return true;
+    }
+
+    private static int getItemTemplateIdSafe(Object item) {
+        if (item == null) return -1;
+        try {
+            Field fTpl = getTypedFieldByTypeName(item.getClass(), "a", "nro.cH");
+            Object tpl = (fTpl != null) ? fTpl.get(item) : null;
+            Field fId = (tpl != null) ? getTypedField(tpl.getClass(), "N", short.class) : null;
+            return (fId != null) ? (fId.getShort(tpl) & 0xFFFF) : -1;
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    private static String getItemNameSafe(Object item) {
+        if (item == null) return "Item";
+        try {
+            Field fTpl = getTypedFieldByTypeName(item.getClass(), "a", "nro.cH");
+            Object tpl = (fTpl != null) ? fTpl.get(item) : null;
+            Field fN = (tpl != null) ? getTypedField(tpl.getClass(), "b", String.class) : null;
+            return (fN != null && fN.get(tpl) != null) ? String.valueOf(fN.get(tpl)) : "Item";
+        } catch (Throwable ignored) { return "Item"; }
     }
 
     // Apply the requested farming mode ("all", "tdlt", or "ts") immediately.
@@ -3750,6 +4310,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 itemMap.put("type", itemType);
                 itemMap.put("qty", qty);
                 itemMap.put("is_skh", isSkh);
+                itemMap.put("has_spl", hasStarOption(item));
+                String customTrashAct = getTrashActionById(itemId);
+                itemMap.put("trash_action", customTrashAct != null ? customTrashAct : "");
                 itemMap.put("options", combinedOpts);
                 result.add(itemMap);
 
@@ -4078,6 +4641,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     status.put("cleaning_bag", cleaningBag);
                     status.put("bag_cleaned_count", bagCleanedCount);
                     status.put("last_clean_status", lastCleanStatus != null ? lastCleanStatus : "");
+                    status.put("trash_items", getTrashListAsList());
                 }
             }
         } catch (Throwable t) {
@@ -4750,6 +5314,51 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         saveAutoFarmState();
                         setModFlag("locdo", !enabled && autoFarmActive);
                         jsonResp = "{\"status\": \"ok\", \"auto_clean_bag\": " + autoCleanBag + "}";
+                    } else if (path.equals("/api/game/trash_set")) {
+                        String idStr = params.get("id");
+                        String nameStr = params.get("name");
+                        String actionStr = params.get("action");
+                        try {
+                            int tid = Integer.parseInt(idStr != null ? idStr.trim() : "-1");
+                            boolean ok = setTrashItem(tid, nameStr, actionStr);
+                            if (ok) {
+                                jsonResp = "{\"status\": \"ok\", \"id\": " + tid + ", \"action\": \"" + escapeJson("drop".equalsIgnoreCase(actionStr) ? "drop" : "sell") + "\"}";
+                            } else {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"" + escapeJson(lastTrashError) + "\"}";
+                            }
+                        } catch (NumberFormatException nfe) {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Invalid item id\"}";
+                        }
+                    } else if (path.equals("/api/game/trash_remove")) {
+                        String idStr = params.get("id");
+                        try {
+                            int tid = Integer.parseInt(idStr != null ? idStr.trim() : "-1");
+                            boolean ok = removeTrashItem(tid);
+                            jsonResp = "{\"status\": \"ok\", \"removed\": " + ok + ", \"id\": " + tid + "}";
+                        } catch (NumberFormatException nfe) {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Invalid item id\"}";
+                        }
+                    } else if (path.equals("/api/game/box_transfer")) {
+                        String dirStr = params.get("direction");
+                        String slotStr = params.get("slot");
+                        String idStr = params.get("id");
+                        try {
+                            int slot1 = Integer.parseInt(slotStr != null ? slotStr.trim() : "0");
+                            int tid = (idStr != null && !idStr.trim().isEmpty()) ? Integer.parseInt(idStr.trim()) : -1;
+                            boolean ok = startBoxTransferWorker(dirStr, slot1, tid);
+                            if (ok) {
+                                jsonResp = "{\"status\": \"ok\", \"message\": \"" + escapeJson(lastCleanStatus) + "\"}";
+                            } else {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"" + escapeJson(lastBoxTransferError) + "\"}";
+                            }
+                        } catch (NumberFormatException nfe) {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"error\": \"Invalid slot or item id\"}";
+                        }
                     } else if (path.equals("/api/game/auto_farm")) {
                         // Batch auto farm sequence with smart map travel & persistent 24/7 state
                         final String mapStr = params.get("map");

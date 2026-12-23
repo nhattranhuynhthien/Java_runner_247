@@ -629,19 +629,22 @@
                     </span>
                 </div>
 
-                <!-- Tab Switcher: Hành trang / Rương đồ -->
-                <div class="grid grid-cols-2 gap-1.5 bg-slate-950/80 p-1 rounded-xl border border-white/10" role="tablist" aria-label="Chọn kho đồ">
+                <!-- Tab Switcher: Hành trang / Rương đồ / Danh sách rác -->
+                <div class="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-white/10" role="tablist" aria-label="Chọn kho đồ">
                     <button type="button" id="tab-inv-bag" role="tab" aria-selected="true"
-                        class="flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95">
-                        <i class="fa-solid fa-briefcase text-[9px] shrink-0"></i>
-                        <span>Hành trang</span>
+                        class="flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95">
+                        <span>Túi</span>
                         <span id="badge-inv-bag" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-300 border border-white/10 shrink-0">--</span>
                     </button>
                     <button type="button" id="tab-inv-box" role="tab" aria-selected="false"
-                        class="flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95">
-                        <i class="fa-solid fa-vault text-[9px] shrink-0"></i>
-                        <span>Rương đồ</span>
+                        class="flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95">
+                        <span>Rương</span>
                         <span id="badge-inv-box" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0">--</span>
+                    </button>
+                    <button type="button" id="tab-inv-trash" role="tab" aria-selected="false"
+                        class="flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-rose-200 border border-transparent whitespace-nowrap transition active:scale-95">
+                        <span>Rác</span>
+                        <span id="badge-inv-trash" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0">0</span>
                     </button>
                 </div>
 
@@ -1763,12 +1766,58 @@
                 }
             }
 
+            async function setTrashRule(itemId, itemName, action) {
+                const res = await apiFetch('/api/trash/set', {
+                    method: 'POST',
+                    body: { id: Number(itemId), name: String(itemName || ''), action },
+                    timeoutMs: 8000
+                });
+                if (res.ok && res.data && res.data.status === 'ok') {
+                    const label = action === 'drop' ? 'Vứt tại map' : 'Bán tại làng';
+                    showToast(`Đã thêm "${itemName}" vào danh sách rác (${label}).`, action === 'drop' ? 'rose' : 'amber');
+                    fetchStatus();
+                } else {
+                    showToast(res.error || 'Không thêm được vào danh sách rác.', 'rose');
+                }
+            }
+
+            async function removeTrashRule(itemId, itemName) {
+                const res = await apiFetch('/api/trash/remove', {
+                    method: 'POST',
+                    body: { id: Number(itemId) },
+                    timeoutMs: 8000
+                });
+                if (res.ok && res.data && res.data.status === 'ok') {
+                    showToast(`Đã bỏ "${itemName || ('#' + itemId)}" khỏi danh sách rác.`, 'slate');
+                    fetchStatus();
+                } else {
+                    showToast(res.error || 'Không xóa được khỏi danh sách rác.', 'rose');
+                }
+            }
+
+            async function transferBoxItem(direction, slot, itemId, itemName) {
+                const verb = direction === 'to_box' ? 'cất vào rương' : 'lấy ra hành trang';
+                const res = await apiFetch('/api/box_transfer', {
+                    method: 'POST',
+                    body: { direction, slot: Number(slot), id: Number(itemId) },
+                    timeoutMs: 10000
+                });
+                if (res.ok && res.data && res.data.status === 'ok') {
+                    showToast(res.data.message || `Đang về nhà ${verb}: ${itemName}`, 'cyan');
+                    fetchStatus();
+                } else {
+                    showToast(res.error || `Không thể ${verb} lúc này.`, 'rose');
+                }
+            }
+
             function renderInventoryPanel(game) {
                 const pill = document.getElementById('inv-status-pill');
                 const tabBag = document.getElementById('tab-inv-bag');
                 const tabBox = document.getElementById('tab-inv-box');
+                const tabTrash = document.getElementById('tab-inv-trash');
                 const badgeBag = document.getElementById('badge-inv-bag');
                 const badgeBox = document.getElementById('badge-inv-box');
+                const badgeTrash = document.getElementById('badge-inv-trash');
                 const capLabel = document.getElementById('inv-cap-label');
                 const capFree = document.getElementById('inv-cap-free');
                 const progressBar = document.getElementById('inv-progress-bar');
@@ -1781,16 +1830,20 @@
                 const btnAll = document.getElementById('inv-filter-all');
                 const btnSkh = document.getElementById('inv-filter-skh');
 
-                const isBag = state.invTab !== 'box';
+                const curTab = state.invTab === 'box' ? 'box' : (state.invTab === 'trash' ? 'trash' : 'bag');
+                const isBag = curTab === 'bag';
+                const isTrash = curTab === 'trash';
+                const activeCls = 'flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95';
+                const activeTrashCls = 'flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/40 whitespace-nowrap transition active:scale-95';
+                const idleCls = 'flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95';
+
                 if (tabBag && tabBox) {
-                    tabBag.setAttribute('aria-selected', isBag ? 'true' : 'false');
-                    tabBox.setAttribute('aria-selected', isBag ? 'false' : 'true');
-                    tabBag.className = isBag
-                        ? 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95'
-                        : 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95';
-                    tabBox.className = !isBag
-                        ? 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95'
-                        : 'flex flex-nowrap items-center justify-center gap-1 px-1.5 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95';
+                    tabBag.setAttribute('aria-selected', curTab === 'bag' ? 'true' : 'false');
+                    tabBox.setAttribute('aria-selected', curTab === 'box' ? 'true' : 'false');
+                    if (tabTrash) tabTrash.setAttribute('aria-selected', isTrash ? 'true' : 'false');
+                    tabBag.className = curTab === 'bag' ? activeCls : idleCls;
+                    tabBox.className = curTab === 'box' ? activeCls : idleCls;
+                    if (tabTrash) tabTrash.className = isTrash ? activeTrashCls : idleCls;
                 }
                 if (btnAll && btnSkh) {
                     const isSkhOnly = state.invFilter === 'skh';
@@ -1800,6 +1853,20 @@
                     btnSkh.className = isSkhOnly
                         ? 'px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40 whitespace-nowrap transition active:scale-95'
                         : 'px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-amber-300 whitespace-nowrap transition active:scale-95';
+                }
+
+                const trashItems = (game && Array.isArray(game.trash_items)) ? game.trash_items : [];
+                const trashById = new Map();
+                trashItems.forEach(tr => {
+                    if (tr && Number.isInteger(Number(tr.id))) {
+                        trashById.set(Number(tr.id), tr);
+                    }
+                });
+                if (badgeTrash) {
+                    badgeTrash.textContent = String(trashItems.length);
+                    badgeTrash.className = trashItems.length > 0
+                        ? 'px-1 py-0.2 rounded bg-rose-950 text-[9px] font-mono font-bold text-rose-300 border border-rose-500/40 shrink-0'
+                        : 'px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0';
                 }
 
                 if (!game || !game.bridge_online || !game.in_game) {
@@ -1832,19 +1899,7 @@
                 setInvBadgeTone(badgeBag, bagUsed, bagTotal, bagTotal > 0);
                 setInvBadgeTone(badgeBox, boxUsed, boxTotal, boxSynced);
 
-                const total = isBag ? bagTotal : boxTotal;
-                const used = isBag ? bagUsed : boxUsed;
-                const free = Math.max(0, total - used);
-                const synced = isBag ? (bagTotal > 0) : boxSynced;
-                const items = Array.isArray(isBag ? game.bag_items : game.box_items)
-                    ? (isBag ? game.bag_items : game.box_items)
-                    : [];
-                const targetLabel = isBag ? 'Hành trang' : 'Rương đồ';
-
                 if (footerGold) footerGold.textContent = `Vàng: ${fmtNum(game.gold)}`;
-
-                const skhCountInTab = items.reduce((acc, it) => acc + (it && it.is_skh ? 1 : 0), 0);
-                if (skhSummary) skhSummary.textContent = `SKH: ${skhCountInTab}`;
 
                 // Sync auto-clean toggle & status message
                 const autoCleanChk = document.getElementById('inv-auto-clean');
@@ -1862,7 +1917,7 @@
                     if (msg || game.cleaning_bag) {
                         cleanStatus.classList.remove('hidden');
                         cleanStatus.textContent = game.cleaning_bag
-                            ? (msg || 'Đang bay về làng dọn đồ rác...')
+                            ? (msg || 'Đang xử lý dọn đồ / chuyển rương...')
                             : `${msg}${game.bag_cleaned_count > 0 ? ` (Đã dọn tổng: ${game.bag_cleaned_count})` : ''}`;
                         cleanStatus.className = game.cleaning_bag
                             ? 'text-[9px] font-mono text-cyan-300 leading-snug'
@@ -1871,6 +1926,111 @@
                         cleanStatus.classList.add('hidden');
                     }
                 }
+
+                // Render Trash List Tab
+                if (isTrash) {
+                    if (pill) {
+                        pill.textContent = `${trashItems.length} quy tắc`;
+                        pill.className = trashItems.length > 0
+                            ? 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap'
+                            : 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap';
+                    }
+                    if (capLabel) capLabel.textContent = `Danh sách rác: ${trashItems.length} mục`;
+                    if (capFree) {
+                        capFree.textContent = `Túi trống: ${Math.max(0, bagTotal - bagUsed)} ô`;
+                        capFree.className = (bagTotal - bagUsed <= 0) ? 'text-rose-400 font-bold' : 'text-slate-300';
+                    }
+                    if (progressBar) {
+                        progressBar.style.width = bagTotal > 0 ? `${Math.min(100, Math.round((bagUsed * 100) / bagTotal))}%` : '0%';
+                        progressBar.className = 'h-full rounded-full bg-rose-500/80 transition-all duration-300';
+                    }
+                    if (alertBanner && alertText) {
+                        alertBanner.className = 'flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border bg-slate-900/90 border-white/10 text-slate-300';
+                        alertText.textContent = 'Đồ SKH và đồ có Sao Pha Lê (SPL) luôn được bảo vệ. Vứt chạy ngay tại map; Bán bay về làng rồi quay lại map cũ.';
+                    }
+                    if (skhSummary) skhSummary.textContent = 'Bảo vệ SKH/SPL';
+                    const qTrash = (state.invSearch || '').trim().toLowerCase();
+                    const filteredTrash = trashItems.filter(tr => {
+                        if (!tr) return false;
+                        if (!qTrash) return true;
+                        return `${tr.name || ''} ${tr.id || ''} ${tr.action || ''}`.toLowerCase().includes(qTrash);
+                    });
+                    if (footerCount) footerCount.textContent = `${filteredTrash.length}/${trashItems.length} mục rác`;
+                    if (!listEl) return;
+                    if (filteredTrash.length === 0) {
+                        setPlaceholderText(listEl, trashItems.length === 0
+                            ? 'Chưa có vật phẩm rác nào. Chọn Bán/Vứt trên từng món ở tab Túi hoặc Rương để thêm.'
+                            : 'Không có mục rác nào khớp tìm kiếm.');
+                        return;
+                    }
+                    const tFrag = document.createDocumentFragment();
+                    filteredTrash.forEach(tr => {
+                        const row = document.createElement('div');
+                        row.className = 'flex flex-col gap-1 px-2 py-1.5 rounded-lg border border-white/10 bg-slate-900/85';
+                        const top = document.createElement('div');
+                        top.className = 'flex items-center justify-between gap-1.5';
+                        const left = document.createElement('div');
+                        left.className = 'flex items-center gap-1.5 min-w-0';
+                        const idTag = document.createElement('span');
+                        idTag.className = 'text-[9px] text-slate-500 shrink-0';
+                        idTag.textContent = `ID:${tr.id}`;
+                        left.appendChild(idTag);
+                        const nameEl = document.createElement('span');
+                        nameEl.className = 'font-semibold text-slate-100 truncate';
+                        nameEl.textContent = String(tr.name || ('Item #' + tr.id));
+                        left.appendChild(nameEl);
+                        top.appendChild(left);
+                        const modeTag = document.createElement('span');
+                        const isDrop = tr.action === 'drop';
+                        modeTag.className = isDrop
+                            ? 'px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold shrink-0'
+                            : 'px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold shrink-0';
+                        modeTag.textContent = isDrop ? 'Vứt tại map' : 'Bán tại làng';
+                        top.appendChild(modeTag);
+                        row.appendChild(top);
+
+                        const actRow = document.createElement('div');
+                        actRow.className = 'flex items-center justify-end gap-1';
+                        const btnSell = document.createElement('button');
+                        btnSell.type = 'button';
+                        btnSell.className = !isDrop
+                            ? 'px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-500/50 text-[9px] font-bold'
+                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-950/60 text-slate-300 border border-white/10 text-[9px]';
+                        btnSell.textContent = 'Bán';
+                        btnSell.addEventListener('click', () => setTrashRule(tr.id, tr.name, 'sell'));
+                        const btnDrop = document.createElement('button');
+                        btnDrop.type = 'button';
+                        btnDrop.className = isDrop
+                            ? 'px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-500/50 text-[9px] font-bold'
+                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-300 border border-white/10 text-[9px]';
+                        btnDrop.textContent = 'Vứt';
+                        btnDrop.addEventListener('click', () => setTrashRule(tr.id, tr.name, 'drop'));
+                        const btnDel = document.createElement('button');
+                        btnDel.type = 'button';
+                        btnDel.className = 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/10 text-[9px]';
+                        btnDel.textContent = 'Xóa';
+                        btnDel.addEventListener('click', () => removeTrashRule(tr.id, tr.name));
+                        actRow.appendChild(btnSell);
+                        actRow.appendChild(btnDrop);
+                        actRow.appendChild(btnDel);
+                        row.appendChild(actRow);
+                        tFrag.appendChild(row);
+                    });
+                    listEl.replaceChildren(tFrag);
+                    return;
+                }
+
+                const total = isBag ? bagTotal : boxTotal;
+                const used = isBag ? bagUsed : boxUsed;
+                const free = Math.max(0, total - used);
+                const synced = isBag ? (bagTotal > 0) : boxSynced;
+                const items = Array.isArray(isBag ? game.bag_items : game.box_items)
+                    ? (isBag ? game.bag_items : game.box_items)
+                    : [];
+                const targetLabel = isBag ? 'Hành trang' : 'Rương đồ';
+
+                const skhCountInTab = items.reduce((acc, it) => acc + (it && it.is_skh ? 1 : 0), 0);
+                if (skhSummary) skhSummary.textContent = `SKH: ${skhCountInTab}`;
 
                 if (!synced) {
                     if (pill) {
@@ -1991,9 +2151,16 @@
                     }
 
                     const isSkh = Boolean(item.is_skh);
+                    const hasSpl = Boolean(item.has_spl);
+                    const itemId = Number(item.id ?? -1);
+                    const trashEntry = trashById.get(itemId);
+                    const trashAction = (item.trash_action || (trashEntry ? trashEntry.action : '') || '').toLowerCase();
+
                     row.className = isSkh
                         ? 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-amber-500/35 bg-amber-950/20'
-                        : 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-white/5 bg-slate-900/80';
+                        : (trashAction
+                            ? 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-rose-500/30 bg-rose-950/15'
+                            : 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-white/5 bg-slate-900/80');
 
                     const top = document.createElement('div');
                     top.className = 'flex items-center justify-between gap-1.5';
@@ -2031,6 +2198,20 @@
                         skhTag.textContent = 'SKH';
                         right.appendChild(skhTag);
                     }
+                    if (hasSpl) {
+                        const splTag = document.createElement('span');
+                        splTag.className = 'px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold';
+                        splTag.textContent = 'SPL';
+                        right.appendChild(splTag);
+                    }
+                    if (trashAction) {
+                        const trTag = document.createElement('span');
+                        trTag.className = trashAction === 'drop'
+                            ? 'px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold'
+                            : 'px-1 py-0.2 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[9px] font-bold';
+                        trTag.textContent = trashAction === 'drop' ? 'Rác: Vứt' : 'Rác: Bán';
+                        right.appendChild(trTag);
+                    }
                     top.appendChild(right);
                     row.appendChild(top);
 
@@ -2044,6 +2225,62 @@
                         row.appendChild(optLine);
                     }
 
+                    // Per-item action strip: Chest transfer + Trash list (Sell/Drop/Remove)
+                    const actBar = document.createElement('div');
+                    actBar.className = 'flex flex-wrap items-center justify-end gap-1 pt-1 mt-0.5 border-t border-white/5';
+
+                    const transferBtn = document.createElement('button');
+                    transferBtn.type = 'button';
+                    transferBtn.disabled = Boolean(game.cleaning_bag);
+                    transferBtn.className = 'px-1.5 py-0.5 rounded bg-cyan-950/70 hover:bg-cyan-900 text-cyan-200 border border-cyan-500/35 text-[9px] font-bold disabled:opacity-50 transition active:scale-95';
+                    transferBtn.title = isBag ? 'Về nhà cất món này vào rương rồi quay lại map cũ' : 'Về nhà lấy món này ra túi rồi quay lại map cũ';
+                    transferBtn.textContent = isBag ? 'Cất rương' : 'Lấy ra túi';
+                    transferBtn.addEventListener('click', () => transferBoxItem(isBag ? 'to_box' : 'from_box', slot, itemId, item.name));
+                    actBar.appendChild(transferBtn);
+
+                    if (isSkh) {
+                        const lockTag = document.createElement('span');
+                        lockTag.className = 'px-1.5 py-0.5 rounded bg-amber-950/50 text-amber-300/90 border border-amber-500/25 text-[9px]';
+                        lockTag.textContent = 'Bảo vệ SKH';
+                        actBar.appendChild(lockTag);
+                    } else if (hasSpl) {
+                        const lockTag = document.createElement('span');
+                        lockTag.className = 'px-1.5 py-0.5 rounded bg-sky-950/50 text-sky-300/90 border border-sky-500/25 text-[9px]';
+                        lockTag.textContent = 'Có SPL';
+                        actBar.appendChild(lockTag);
+                    } else if (itemId >= 0) {
+                        const btnSell = document.createElement('button');
+                        btnSell.type = 'button';
+                        btnSell.className = trashAction === 'sell'
+                            ? 'px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-500/50 text-[9px] font-bold'
+                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-950/60 text-slate-300 border border-white/10 text-[9px] transition active:scale-95';
+                        btnSell.title = 'Thêm vào danh sách rác (Bán tại làng)';
+                        btnSell.textContent = 'Bán';
+                        btnSell.addEventListener('click', () => setTrashRule(itemId, item.name, 'sell'));
+                        actBar.appendChild(btnSell);
+
+                        const btnDrop = document.createElement('button');
+                        btnDrop.type = 'button';
+                        btnDrop.className = trashAction === 'drop'
+                            ? 'px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-500/50 text-[9px] font-bold'
+                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-300 border border-white/10 text-[9px] transition active:scale-95';
+                        btnDrop.title = 'Thêm vào danh sách rác (Vứt ngay tại map đang treo)';
+                        btnDrop.textContent = 'Vứt';
+                        btnDrop.addEventListener('click', () => setTrashRule(itemId, item.name, 'drop'));
+                        actBar.appendChild(btnDrop);
+
+                        if (trashAction) {
+                            const btnUntrash = document.createElement('button');
+                            btnUntrash.type = 'button';
+                            btnUntrash.className = 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/10 text-[9px] transition active:scale-95';
+                            btnUntrash.title = 'Bỏ khỏi danh sách rác';
+                            btnUntrash.textContent = 'Bỏ rác';
+                            btnUntrash.addEventListener('click', () => removeTrashRule(itemId, item.name));
+                            actBar.appendChild(btnUntrash);
+                        }
+                    }
+
+                    row.appendChild(actBar);
                     frag.appendChild(row);
                 });
                 listEl.replaceChildren(frag);
@@ -2068,6 +2305,13 @@
                 if (tabBox) {
                     tabBox.addEventListener('click', () => {
                         state.invTab = 'box';
+                        renderInventoryPanel(state.lastGameStatus);
+                    });
+                }
+                const tabTrash = document.getElementById('tab-inv-trash');
+                if (tabTrash) {
+                    tabTrash.addEventListener('click', () => {
+                        state.invTab = 'trash';
                         renderInventoryPanel(state.lastGameStatus);
                     });
                 }

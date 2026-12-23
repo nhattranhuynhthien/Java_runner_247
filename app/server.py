@@ -2288,6 +2288,83 @@ def handle_auto_clean():
     except Exception as e:
         return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
 
+@app.route('/api/trash/set', methods=['POST'])
+def handle_trash_set():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    try:
+        item_id = int(data.get("id"))
+    except (ValueError, TypeError):
+        return jsonify({"error": "ID vật phẩm không hợp lệ!"}), 400
+    if item_id < 0 or item_id > 65535:
+        return jsonify({"error": "ID vật phẩm ngoài phạm vi!"}), 400
+    name = str(data.get("name") or f"Item #{item_id}").strip()[:80]
+    action = str(data.get("action") or "sell").strip().lower()
+    if action not in ("sell", "drop"):
+        return jsonify({"error": "Hành động chỉ hỗ trợ sell hoặc drop!"}), 400
+    try:
+        q = urllib.parse.urlencode({"id": item_id, "name": name, "action": action})
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/trash_set?{q}"
+        res_data = bridge_call(url, timeout=3.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": (res_data.get("error") if isinstance(res_data, dict) else None) or "Không thêm được vào danh sách rác."}), 400
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
+@app.route('/api/trash/remove', methods=['POST'])
+def handle_trash_remove():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    try:
+        item_id = int(data.get("id"))
+    except (ValueError, TypeError):
+        return jsonify({"error": "ID vật phẩm không hợp lệ!"}), 400
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/trash_remove?id={item_id}"
+        res_data = bridge_call(url, timeout=3.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": "Không xóa được vật phẩm khỏi danh sách rác."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
+@app.route('/api/box_transfer', methods=['POST'])
+def handle_box_transfer():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    direction = str(data.get("direction") or "").strip().lower()
+    if direction not in ("to_box", "from_box"):
+        return jsonify({"error": "Hướng chuyển không hợp lệ (to_box / from_box)!"}), 400
+    try:
+        slot = int(data.get("slot", 0) or 0)
+    except (ValueError, TypeError):
+        return jsonify({"error": "Vị trí ô không hợp lệ!"}), 400
+    if slot < 1 or slot > 200:
+        return jsonify({"error": "Vị trí ô ngoài phạm vi!"}), 400
+    try:
+        item_id = int(data.get("id", -1))
+    except (ValueError, TypeError):
+        item_id = -1
+    try:
+        q = urllib.parse.urlencode({"direction": direction, "slot": slot, "id": item_id})
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/box_transfer?{q}"
+        res_data = bridge_call(url, timeout=4.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": (res_data.get("error") if isinstance(res_data, dict) else None) or "Không thể chuyển rương lúc này."}), 400
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
 @app.route('/api/auto_farm', methods=['POST'])
 def handle_auto_farm():
     """
