@@ -3698,7 +3698,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             }
                         }
                         if (curMap == homeMap) {
-                            Thread.sleep(700);
+                            Thread.sleep(traveledHome ? 1500 : 500);
                             int shopNpcId = 7 + gender;
                             int openedNpcId = -1;
                             try {
@@ -3896,7 +3896,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                     pauseAutoForTravel(houseMap);
                     int curMap = (fH != null) ? fH.getInt(null) : -1;
+                    boolean traveledToHouse = false;
                     if (curMap != houseMap) {
+                        traveledToHouse = true;
                         lastCleanStatus = "Đang về nhà (Map " + houseMap + ") để " + (toBox ? "cất " : "lấy ") + itemName + "...";
                         travelToMap(houseMap);
                         long deadline = System.currentTimeMillis() + 20000L;
@@ -3911,7 +3913,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         return;
                     }
 
-                    Thread.sleep(700);
+                    Thread.sleep(traveledToHouse ? 1600 : 500);
                     // Teleport to chest NPC (templateId == 3) or first NPC inside the house, then open it via cmd 33 (nro.am.Q)
                     int chestNpcId = -1;
                     try {
@@ -3976,7 +3978,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
                             if (mOpenNpc != null) {
                                 mOpenNpc.invoke(amInst, Integer.valueOf(chestNpcId));
-                                Thread.sleep(650);
+                                Thread.sleep(750);
                             }
                         } catch (Throwable ignored) {}
                     }
@@ -3984,7 +3986,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
 
                     boolean confirmed = false;
-                    long confirmDeadline = System.currentTimeMillis() + 2000L;
+                    long confirmDeadline = System.currentTimeMillis() + 1800L;
                     while (System.currentTimeMillis() < confirmDeadline) {
                         Thread.sleep(200);
                         rawSrc = fSrc.get(myChar);
@@ -3993,6 +3995,29 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             if (slot >= cur.length || cur[slot] != itemBefore) {
                                 confirmed = true;
                                 break;
+                            }
+                        }
+                    }
+                    // One retry after reopening chest NPC in case house map was still settling on cold entry
+                    if (!confirmed && chestNpcId >= 0 && traveledToHouse) {
+                        try {
+                            Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
+                            if (mOpenNpc != null) {
+                                mOpenNpc.invoke(amInst, Integer.valueOf(chestNpcId));
+                                Thread.sleep(750);
+                            }
+                        } catch (Throwable ignored) {}
+                        mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
+                        confirmDeadline = System.currentTimeMillis() + 1800L;
+                        while (System.currentTimeMillis() < confirmDeadline) {
+                            Thread.sleep(200);
+                            rawSrc = fSrc.get(myChar);
+                            if (rawSrc instanceof Object[]) {
+                                Object[] cur = (Object[]) rawSrc;
+                                if (slot >= cur.length || cur[slot] != itemBefore) {
+                                    confirmed = true;
+                                    break;
+                                }
                             }
                         }
                     }
