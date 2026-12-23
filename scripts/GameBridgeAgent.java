@@ -253,27 +253,44 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         BufferedReader br = null;
         try {
             File f = getTrashListFile();
-            if (!f.exists()) return;
-            br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            String s = sb.toString();
-            trashList.clear();
-            int pos = 0;
-            while (pos < s.length()) {
-                int objStart = s.indexOf('{', pos);
-                if (objStart < 0) break;
-                int objEnd = s.indexOf('}', objStart);
-                if (objEnd < 0) break;
-                String obj = s.substring(objStart, objEnd + 1);
-                int id = extractIntJson(obj, "id", -1);
-                String name = extractStrJson(obj, "name", "");
-                String action = extractStrJson(obj, "action", "sell");
-                if (id >= 0) {
-                    trashList.put(Integer.valueOf(id), new TrashEntry(id, name, action));
+            if (f.exists()) {
+                br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                String s = sb.toString();
+                trashList.clear();
+                int pos = 0;
+                while (pos < s.length()) {
+                    int objStart = s.indexOf('{', pos);
+                    if (objStart < 0) break;
+                    int objEnd = s.indexOf('}', objStart);
+                    if (objEnd < 0) break;
+                    String obj = s.substring(objStart, objEnd + 1);
+                    int id = extractIntJson(obj, "id", -1);
+                    String name = extractStrJson(obj, "name", "");
+                    String action = extractStrJson(obj, "action", "drop");
+                    if (id >= 0) {
+                        trashList.put(Integer.valueOf(id), new TrashEntry(id, name, action));
+                    }
+                    pos = objEnd + 1;
                 }
-                pos = objEnd + 1;
+            }
+            // Seed optional env-var drop rules (e.g. NRO_TRASH_DROP=225,20) so they survive ephemeral container redeploys
+            // without overwriting explicit user rules loaded from trash_items.json.
+            String envDrop = System.getenv("NRO_TRASH_DROP");
+            if (envDrop != null && !envDrop.trim().isEmpty()) {
+                String[] parts = envDrop.split(",");
+                for (int i = 0; i < parts.length; i++) {
+                    String p = parts[i].trim();
+                    if (p.isEmpty()) continue;
+                    try {
+                        int tid = Integer.parseInt(p);
+                        if (tid >= 0 && !trashList.containsKey(Integer.valueOf(tid))) {
+                            trashList.put(Integer.valueOf(tid), new TrashEntry(tid, "Item #" + tid, "drop"));
+                        }
+                    } catch (Throwable ignored) {}
+                }
             }
             System.out.println("[BRIDGE] Loaded " + trashList.size() + " trash item rule(s).");
         } catch (Throwable t) {
@@ -3769,7 +3786,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     }
                 }
             }
-            return "sell";
+            // Default to on-map drop (cmd -43, verified live) so plain 0-SPL non-SKH mob-drop gear is cleaned
+            // automatically with zero trips to town and zero manual rule setup after redeploys.
+            return "drop";
         } catch (Throwable t) {
             return null;
         }
@@ -4694,9 +4713,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 long curMpMax = (st.get("mp_max") instanceof Number) ? ((Number) st.get("mp_max")).longValue() : 0L;
                 maybeEatPeaIfNeeded(curHp, curHpMax, curMp, curMpMax);
 
-                // Auto-clean trash items when bag has <= 2 free slots so SKH can always be picked up.
+                // Auto-clean trash items when bag has <= 3 free slots so SKH can always be picked up.
                 // Drop ("vứt tại map") and sell ("bán tại làng") track separate failure backoffs so a failed sell never blocks drop.
-                if (autoCleanBag && curBagFree >= 0 && curBagFree <= 2) {
+                if (autoCleanBag && curBagFree >= 0 && curBagFree <= 3) {
                     long nowClean = System.currentTimeMillis();
                     if (nowClean - lastCleanAttemptMs >= 45000L) {
                         boolean dropBackoff = (lastDropFailMs > 0L) && (nowClean - lastDropFailMs < 60000L);
