@@ -163,7 +163,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile boolean cleaningBag = false;
     private static volatile long cleaningBagSinceMs = 0L;
     private static volatile long lastCleanAttemptMs = 0L;
-    private static volatile long lastCleanFailMs = 0L;
+    private static volatile long lastDropFailMs = 0L;
+    private static volatile long lastSellFailMs = 0L;
     private static volatile int bagCleanedCount = 0;
     private static volatile String lastCleanStatus = "";
     private static volatile String lastTrashError = "";
@@ -362,7 +363,11 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
         trashList.put(Integer.valueOf(templateId), new TrashEntry(templateId, name, normAction));
         saveTrashList();
-        lastCleanFailMs = 0L;
+        if ("drop".equals(normAction)) {
+            lastDropFailMs = 0L;
+        } else {
+            lastSellFailMs = 0L;
+        }
         System.out.println("[BRIDGE] Trash rule set: id=" + templateId + " name=" + name + " action=" + normAction);
         return true;
     }
@@ -3856,7 +3861,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     Object amInst = (mAmA != null) ? mAmA.invoke(null) : null;
                     if (amInst == null) {
                         lastCleanStatus = "Không tìm thấy nro.am để gửi lệnh dọn đồ.";
-                        lastCleanFailMs = System.currentTimeMillis();
+                        lastDropFailMs = System.currentTimeMillis();
+                        lastSellFailMs = System.currentTimeMillis();
                         return;
                     }
 
@@ -3908,11 +3914,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         }
                     }
 
-                    // Step 2: Sell items marked "sell" at Home village (only travel home if sellSlots is non-empty!)
+                    // Step 2: Sell items marked "sell" at Home village (only travel home if sellSlots is non-empty and not in auto-clean backoff!)
                     boolean anySellFailed = false;
                     boolean traveledHome = false;
+                    boolean skippedSellBackoff = false;
                     String sellDiag = "";
                     List<Integer> sellNow = findTrashSlotsByAction("sell");
+                    if (!manual && !sellNow.isEmpty() && lastSellFailMs > 0L && (System.currentTimeMillis() - lastSellFailMs < 300000L)) {
+                        skippedSellBackoff = true;
+                        sellNow = new ArrayList<Integer>();
+                    }
                     if (!sellNow.isEmpty()) {
                         int curMap = (fH != null) ? fH.getInt(null) : -1;
                         if (curMap != homeMap) {
@@ -4100,15 +4111,26 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         }
                     }
 
+                    long nowDone = System.currentTimeMillis();
+                    if (anyDropFailed) {
+                        lastDropFailMs = nowDone;
+                    } else if (dropped > 0) {
+                        lastDropFailMs = 0L;
+                    }
+                    if (anySellFailed) {
+                        lastSellFailMs = nowDone;
+                    } else if (sold > 0) {
+                        lastSellFailMs = 0L;
+                    }
+
                     boolean anyFailed = anyDropFailed || anySellFailed;
                     if (anyFailed && dropped == 0 && sold == 0) {
-                        lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Chưa vứt/bán được đồ rác (chờ 5 phút thử lại)." + (anySellFailed ? " [" + sellDiag + "]" : "");
+                        lastCleanStatus = "Chưa vứt/bán được đồ rác (bước lỗi tạm chờ thử lại)." + (anySellFailed ? " [" + sellDiag + "]" : "");
                     } else if (anyFailed) {
-                        lastCleanFailMs = System.currentTimeMillis();
-                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món, phần còn lại tạm chờ 5 phút." + (anySellFailed ? " [" + sellDiag + "]" : "");
+                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món" + (anySellFailed ? " (bán lỗi, vẫn tiếp tục tự vứt tại map)" : " (vứt lỗi, tạm chờ 60s)") + (anySellFailed ? " [" + sellDiag + "]" : "");
+                    } else if (skippedSellBackoff) {
+                        lastCleanStatus = "Đã vứt " + dropped + " món tại map (tạm bỏ qua bán tại làng do đang chờ 5 phút).";
                     } else {
-                        lastCleanFailMs = 0L;
                         lastCleanStatus = "Đã dọn: vứt " + dropped + " tại map, bán " + sold + " tại làng.";
                     }
                     System.out.println("[CLEAN_BAG] dropped=" + dropped + " sold=" + sold + " (manual=" + manual + ", anyFailed=" + anyFailed + ")");
@@ -4672,14 +4694,17 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 long curMpMax = (st.get("mp_max") instanceof Number) ? ((Number) st.get("mp_max")).longValue() : 0L;
                 maybeEatPeaIfNeeded(curHp, curHpMax, curMp, curMpMax);
 
-                // Auto-clean plain mob-drop trash gear when bag has <= 2 free slots so SKH can always be picked up
+                // Auto-clean trash items when bag has <= 2 free slots so SKH can always be picked up.
+                // Drop ("vứt tại map") and sell ("bán tại làng") track separate failure backoffs so a failed sell never blocks drop.
                 if (autoCleanBag && curBagFree >= 0 && curBagFree <= 2) {
                     long nowClean = System.currentTimeMillis();
-                    boolean inFailBackoff = (lastCleanFailMs > 0L) && (nowClean - lastCleanFailMs < 300000L);
-                    if (!inFailBackoff && (nowClean - lastCleanAttemptMs >= 45000L)) {
-                        List<Integer> trash = findTrashSlotsInBag();
-                        if (!trash.isEmpty()) {
-                            System.out.println("[WATCHDOG] Bag almost full (free=" + curBagFree + "); auto-cleaning " + trash.size() + " safe trash item(s)...");
+                    if (nowClean - lastCleanAttemptMs >= 45000L) {
+                        boolean dropBackoff = (lastDropFailMs > 0L) && (nowClean - lastDropFailMs < 60000L);
+                        boolean sellBackoff = (lastSellFailMs > 0L) && (nowClean - lastSellFailMs < 300000L);
+                        List<Integer> dropReady = dropBackoff ? Collections.<Integer>emptyList() : findTrashSlotsByAction("drop");
+                        List<Integer> sellReady = sellBackoff ? Collections.<Integer>emptyList() : findTrashSlotsByAction("sell");
+                        if (!dropReady.isEmpty() || !sellReady.isEmpty()) {
+                            System.out.println("[WATCHDOG] Bag almost full (free=" + curBagFree + "); auto-cleaning drop=" + dropReady.size() + " sell=" + sellReady.size() + "...");
                             startCleanBagWorker(false);
                             continue;
                         }
