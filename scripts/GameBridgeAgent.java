@@ -643,27 +643,18 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
-    // Safely inspect active DragonBoy dialog (nro.cr.e : nro.cR) and auto-dismiss "Đã có bản cập nhật mới"
-    // by selecting "Không" (never blindly closes unrelated trade/sell/gameplay dialogs).
-    public static boolean maybeAutoDismissUpdateDialog() {
-        long now = System.currentTimeMillis();
-        if (now - lastUpdateDismissMs < 4000L) return false;
+    private static String extractDialogText(Object obj) {
+        if (obj == null) return "";
+        StringBuilder textSb = new StringBuilder();
         try {
-            Class<?> clsCr = getGameClass("nro.cr");
-            if (clsCr == null) return false;
-            Field fDlg = getTypedFieldByTypeName(clsCr, "e", "nro.cR");
-            Object dlg = (fDlg != null) ? fDlg.get(null) : null;
-            if (dlg == null) return false;
-
-            StringBuilder textSb = new StringBuilder();
-            for (Class<?> c = dlg.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            for (Class<?> c = obj.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                 Field[] fs = c.getDeclaredFields();
                 for (int i = 0; i < fs.length; i++) {
                     Field f = fs[i];
                     if (Modifier.isStatic(f.getModifiers())) continue;
                     f.setAccessible(true);
                     if (f.getType().equals(String[].class)) {
-                        Object val = f.get(dlg);
+                        Object val = f.get(obj);
                         if (val instanceof String[]) {
                             String[] arr = (String[]) val;
                             for (int j = 0; j < arr.length; j++) {
@@ -671,30 +662,46 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             }
                         }
                     } else if (f.getType().equals(String.class)) {
-                        Object val = f.get(dlg);
+                        Object val = f.get(obj);
                         if (val != null) textSb.append(' ').append(String.valueOf(val));
                     }
                 }
             }
-            String lower = textSb.toString().toLowerCase(Locale.ROOT);
-            if (!(lower.contains("cập nhật") || lower.contains("cap nhat") || lower.contains("update"))) {
-                return false;
+        } catch (Throwable ignored) {}
+        return textSb.toString().replace('\n', ' ').trim();
+    }
+
+    // Safely inspect ALL active DragonBoy dialog singletons on nro.cr and auto-dismiss "Đã có bản cập nhật mới"
+    // by selecting "Không" (never blindly closes unrelated trade/sell/gameplay dialogs).
+    public static boolean maybeAutoDismissUpdateDialog() {
+        long now = System.currentTimeMillis();
+        if (now - lastUpdateDismissMs < 4000L) return false;
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            if (clsCr == null) return false;
+            String[] dlgTypes = new String[]{"nro.cR", "nro.aP", "nro.al", "nro.aT"};
+            String[] dlgFields = new String[]{"e", "a", "a", "a"};
+            for (int di = 0; di < dlgTypes.length; di++) {
+                Field fDlg = getTypedFieldByTypeName(clsCr, dlgFields[di], dlgTypes[di]);
+                Object dlg = (fDlg != null) ? fDlg.get(null) : null;
+                if (dlg == null) continue;
+                String txt = extractDialogText(dlg);
+                String lower = txt.toLowerCase(Locale.ROOT);
+                if (lower.contains("cập nhật") || lower.contains("cap nhat") || lower.contains("update")) {
+                    lastUpdateDismissMs = now;
+                    System.out.println("[WATCHDOG] Auto-dismissing update dialog from " + dlgTypes[di] + " ('Không'): " + txt);
+                    Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
+                    if (mcL != null) mcL.invoke(null);
+                    Thread.sleep(150);
+                    dispatchPointerEvent(162, 318, "pointerPressed");
+                    Thread.sleep(80);
+                    dispatchPointerEvent(162, 318, "pointerReleased");
+                    repaintDisplay();
+                    return true;
+                }
             }
-            lastUpdateDismissMs = now;
-            System.out.println("[WATCHDOG] Auto-dismissing update dialog ('Không'): " + textSb.toString().trim());
-            Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
-            if (mcL != null) mcL.invoke(null);
-            Thread.sleep(150);
-            if (fDlg.get(null) != null) {
-                dispatchPointerEvent(162, 318, "pointerPressed");
-                Thread.sleep(80);
-                dispatchPointerEvent(162, 318, "pointerReleased");
-            }
-            repaintDisplay();
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     public static void dismissDialog() {
@@ -4031,7 +4038,30 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     Object itemBefore = bag[slot];
                                     if (itemBefore == null || !"sell".equals(getTrashActionForItem(itemBefore))) continue;
                                     mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
-                                    Thread.sleep(400);
+                                    // Wait for server's ask-sell dialog response (RTT can be 250-500ms) before sending confirm (action=1)
+                                    String askDlgTxt = "";
+                                    long askDeadline = System.currentTimeMillis() + 1400L;
+                                    try {
+                                        Class<?> clsCrDlg = getGameClass("nro.cr");
+                                        while (System.currentTimeMillis() < askDeadline) {
+                                            Thread.sleep(150);
+                                            if (clsCrDlg != null) {
+                                                Field fE = getTypedFieldByTypeName(clsCrDlg, "e", "nro.cR");
+                                                Object dObj = (fE != null) ? fE.get(null) : null;
+                                                if (dObj == null) {
+                                                    Field fAp = getTypedFieldByTypeName(clsCrDlg, "a", "nro.aP");
+                                                    dObj = (fAp != null) ? fAp.get(null) : null;
+                                                }
+                                                if (dObj != null) {
+                                                    String t = extractDialogText(dObj);
+                                                    if (!t.isEmpty()) {
+                                                        askDlgTxt = t;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {}
                                     mSell.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
                                     boolean confirmed = false;
                                     long confirmDeadline = System.currentTimeMillis() + 2000L;
@@ -4053,7 +4083,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                         Thread.sleep(700);
                                     } else {
                                         anySellFailed = true;
-                                        sellDiag += ",slot=" + slot + "_rejected";
+                                        sellDiag += ",slot=" + slot + "_rejected,dlg=[" + askDlgTxt + "]";
                                         break;
                                     }
                                 }
