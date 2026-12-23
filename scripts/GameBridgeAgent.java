@@ -172,6 +172,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile long lastPeaUseMs = 0L;
     private static volatile long autoPickStuckSinceMs = 0L;
     private static volatile long lcduiStuckSinceMs = 0L;
+    private static volatile long lastDownloadClickMs = 0L;
     private static volatile Thread cleanBagThread = null;
     private static volatile String lastXmapError = "";
     private static volatile String lastLoginError = "";
@@ -4316,6 +4317,76 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         watchdogThread.start();
     }
 
+    private static boolean isDarkPixel(BufferedImage img, int x, int y) {
+        int rgb = img.getRGB(x, y);
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        return r < 25 && g < 25 && b < 25;
+    }
+
+    private static boolean isOrangeButtonPixel(BufferedImage img, int x, int y) {
+        int rgb = img.getRGB(x, y);
+        int r = (rgb >> 16) & 0xFF;
+        int g = (rgb >> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        return r > 180 && g >= 85 && g <= 185 && b < 110;
+    }
+
+    // Auto-click the orange "Tải dữ liệu" button on the "Vui lòng tải dữ liệu để chơi" screen (240x360 center 120,236).
+    // Uses both solid-black background checks and orange button pixel density so it never clicks the wrong screen.
+    private static boolean maybeAutoClickDownloadDataScreen() {
+        long now = System.currentTimeMillis();
+        if (now - lastDownloadClickMs < 10000L) return false;
+        if (!isMidletLoaded() || getNonCanvasLcduiContext() != null) return false;
+
+        boolean matched = false;
+        synchronized (screenshotLock) {
+            try {
+                Component comp = resolveCanvasComponent();
+                if (comp == null) return false;
+                if (reusableFrameImg == null) {
+                    reusableFrameImg = new BufferedImage(240, 360, BufferedImage.TYPE_INT_RGB);
+                }
+                Graphics2D g2 = reusableFrameImg.createGraphics();
+                try {
+                    comp.paint(g2);
+                } finally {
+                    g2.dispose();
+                }
+                boolean bgDark =
+                    isDarkPixel(reusableFrameImg, 20, 60) &&
+                    isDarkPixel(reusableFrameImg, 220, 60) &&
+                    isDarkPixel(reusableFrameImg, 20, 236) &&
+                    isDarkPixel(reusableFrameImg, 220, 236) &&
+                    isDarkPixel(reusableFrameImg, 20, 310) &&
+                    isDarkPixel(reusableFrameImg, 220, 310) &&
+                    isDarkPixel(reusableFrameImg, 120, 200) &&
+                    isDarkPixel(reusableFrameImg, 120, 270);
+                if (!bgDark) return false;
+                int orangeHits = 0;
+                for (int y = 228; y <= 243; y++) {
+                    for (int x = 92; x <= 148; x += 4) {
+                        if (isOrangeButtonPixel(reusableFrameImg, x, y)) orangeHits++;
+                    }
+                }
+                matched = (orangeHits >= 50);
+            } catch (Throwable ignored) {}
+        }
+
+        if (!matched) return false;
+        lastDownloadClickMs = now;
+        System.out.println("[WATCHDOG] Detected 'Vui lòng tải dữ liệu để chơi' screen; auto-clicking 'Tải dữ liệu' at (120, 236)...");
+        try {
+            dispatchPointerEvent(120, 236, "pointerPressed");
+            Thread.sleep(90);
+            dispatchPointerEvent(120, 236, "pointerReleased");
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void runWatchdogLoop() {
         System.out.println("[BRIDGE] 24/7 Auto-Reconnect & AutoFarm Watchdog started.");
         // Fast initial check to auto-start MIDlet from MicroEmulator Launcher as soon as it loads
@@ -4362,14 +4433,21 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     lcduiStuckSinceMs = 0L;
                 }
 
+                // Check current status so we can auto-click "Tải dữ liệu" even before login/AutoFarm starts
+                Map<String, Object> st = getStatus();
+                boolean inGame = Boolean.TRUE.equals(st.get("in_game"));
+                if (!inGame) {
+                    if (maybeAutoClickDownloadDataScreen()) {
+                        continue;
+                    }
+                }
+
                 if (!autoFarmActive) continue;
 
                 // If an explicit farmThread is currently executing travel/setup, let it finish
                 Thread currentFarm = farmThread;
                 if (currentFarm != null && currentFarm.isAlive()) continue;
 
-                Map<String, Object> st = getStatus();
-                boolean inGame = Boolean.TRUE.equals(st.get("in_game"));
                 if (!inGame) {
                     // Keep built-in Auto-Login (nro.e.c) and Save-Zone (nro.e.d) active while disconnected
                     // WITHOUT calling ensureModControllerInitialized() / nro.F.a() before GameScr is ready.
