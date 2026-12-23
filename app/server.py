@@ -2588,6 +2588,7 @@ def emulator_ui_watchdog_worker():
     last_dl_click_ts = 0.0
     down_streak = 0
     launcher_stuck_streak = 0
+    bridge_dead_streak = 0
     while True:
         st = None
         try:
@@ -2595,12 +2596,14 @@ def emulator_ui_watchdog_worker():
             if not is_emulator_running():
                 down_streak += 1
                 launcher_stuck_streak = 0
+                bridge_dead_streak = 0
                 if down_streak >= 2 and (now - last_restart_ts > 30.0):
                     last_restart_ts = now
                     down_streak = 0
                     print("[WATCHDOG] Phát hiện tiến trình giả lập chưa chạy, đang tự động khởi động lại...")
                     try:
                         restart_emulator(clean_cache=False)
+                        _ensure_boot_autologin_running()
                     except Exception as re_err:
                         print(f"[WATCHDOG] Lỗi tự khởi động lại emulator: {re_err}")
                 time.sleep(4.0)
@@ -2608,6 +2611,23 @@ def emulator_ui_watchdog_worker():
             down_streak = 0
 
             st = get_bridge_status()
+            if st is None:
+                bridge_dead_streak += 1
+                # Catch frozen JVM / Swing "Unable to start launcher MIDlet" dialog where emulator PID lives but bridge HTTP is gone
+                if bridge_dead_streak >= 10 and (now - last_restart_ts > 45.0):
+                    last_restart_ts = now
+                    bridge_dead_streak = 0
+                    launcher_stuck_streak = 0
+                    print("[WATCHDOG] GameBridge không phản hồi kéo dài (nghi lỗi Launcher NPE/treo JVM), đang khởi động lại emulator...")
+                    try:
+                        restart_emulator(clean_cache=False)
+                        _ensure_boot_autologin_running()
+                    except Exception as re_err:
+                        print(f"[WATCHDOG] Lỗi restart emulator từ bridge treo: {re_err}")
+                time.sleep(3.0)
+                continue
+            bridge_dead_streak = 0
+
             if st and not st.get("midlet_loaded", True):
                 _trigger_launcher_start()
                 launcher_stuck_streak += 1
@@ -2617,6 +2637,7 @@ def emulator_ui_watchdog_worker():
                     print("[WATCHDOG] MIDlet kẹt ở Launcher quá lâu, tự động restart emulator sạch...")
                     try:
                         restart_emulator(clean_cache=False)
+                        _ensure_boot_autologin_running()
                     except Exception as re_err:
                         print(f"[WATCHDOG] Lỗi restart emulator từ Launcher: {re_err}")
                 time.sleep(2.0)
@@ -2763,14 +2784,29 @@ def boot_autologin_worker():
         else:
             time.sleep(15.0)
 
+_boot_autologin_lock = threading.Lock()
+_boot_autologin_thread = None
+
+def _ensure_boot_autologin_running():
+    """Khởi chạy lại boot_autologin_worker nếu có cấu hình NRO_USER/NRO_PASS và emulator vừa restart."""
+    if not _should_start_background_workers():
+        return
+    if not ((os.environ.get("NRO_USER") or "").strip() and (os.environ.get("NRO_PASS") or "").strip()):
+        return
+    global _boot_autologin_thread
+    with _boot_autologin_lock:
+        if _boot_autologin_thread is not None and _boot_autologin_thread.is_alive():
+            return
+        _boot_autologin_thread = threading.Thread(target=boot_autologin_worker, daemon=True)
+        _boot_autologin_thread.start()
+
 def _should_start_background_workers():
     return not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("DISABLE_BACKGROUND_WORKERS") != "1"
 
 if _should_start_background_workers():
     _ui_watchdog_thread = threading.Thread(target=emulator_ui_watchdog_worker, daemon=True)
     _ui_watchdog_thread.start()
-    _boot_autologin_thread = threading.Thread(target=boot_autologin_worker, daemon=True)
-    _boot_autologin_thread.start()
+    _ensure_boot_autologin_running()
 
 # =========================================================================
 # J2ME Record Management System (RMS) - Quản lý Tài khoản & Máy chủ Tự Động

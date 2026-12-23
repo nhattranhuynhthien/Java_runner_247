@@ -173,6 +173,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile long autoPickStuckSinceMs = 0L;
     private static volatile long lcduiStuckSinceMs = 0L;
     private static volatile long lastDownloadClickMs = 0L;
+    private static volatile long lastUpdateDismissMs = 0L;
     private static volatile Thread cleanBagThread = null;
     private static volatile String lastXmapError = "";
     private static volatile String lastLoginError = "";
@@ -642,8 +643,63 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
+    // Safely inspect active DragonBoy dialog (nro.cr.e : nro.cR) and auto-dismiss "Đã có bản cập nhật mới"
+    // by selecting "Không" (never blindly closes unrelated trade/sell/gameplay dialogs).
+    public static boolean maybeAutoDismissUpdateDialog() {
+        long now = System.currentTimeMillis();
+        if (now - lastUpdateDismissMs < 4000L) return false;
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            if (clsCr == null) return false;
+            Field fDlg = getTypedFieldByTypeName(clsCr, "e", "nro.cR");
+            Object dlg = (fDlg != null) ? fDlg.get(null) : null;
+            if (dlg == null) return false;
+
+            StringBuilder textSb = new StringBuilder();
+            for (Class<?> c = dlg.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                Field[] fs = c.getDeclaredFields();
+                for (int i = 0; i < fs.length; i++) {
+                    Field f = fs[i];
+                    if (Modifier.isStatic(f.getModifiers())) continue;
+                    f.setAccessible(true);
+                    if (f.getType().equals(String[].class)) {
+                        Object val = f.get(dlg);
+                        if (val instanceof String[]) {
+                            String[] arr = (String[]) val;
+                            for (int j = 0; j < arr.length; j++) {
+                                if (arr[j] != null) textSb.append(' ').append(arr[j]);
+                            }
+                        }
+                    } else if (f.getType().equals(String.class)) {
+                        Object val = f.get(dlg);
+                        if (val != null) textSb.append(' ').append(String.valueOf(val));
+                    }
+                }
+            }
+            String lower = textSb.toString().toLowerCase(Locale.ROOT);
+            if (!(lower.contains("cập nhật") || lower.contains("cap nhat") || lower.contains("update"))) {
+                return false;
+            }
+            lastUpdateDismissMs = now;
+            System.out.println("[WATCHDOG] Auto-dismissing update dialog ('Không'): " + textSb.toString().trim());
+            Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
+            if (mcL != null) mcL.invoke(null);
+            Thread.sleep(150);
+            if (fDlg.get(null) != null) {
+                dispatchPointerEvent(162, 318, "pointerPressed");
+                Thread.sleep(80);
+                dispatchPointerEvent(162, 318, "pointerReleased");
+            }
+            repaintDisplay();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static void dismissDialog() {
         try {
+            maybeAutoDismissUpdateDialog();
             Class<?> clsCr = getGameClass("nro.cr");
             if (clsCr != null) {
                 Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
@@ -3903,31 +3959,70 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                 }
                             } catch (Throwable ignored) {}
 
-                            // Open village shop NPC menu (cmd 33: nro.am.Q(npcId)) and select "Cửa hàng" (cmd 32: nro.am.a(short, byte))
-                            // so the server actually enters Shop mode and permits SALE_ITEM (cmd 7).
+                            // Dismiss any stray update dialog before talking to village shop NPC
+                            try { maybeAutoDismissUpdateDialog(); } catch (Throwable ignored) {}
+
+                            // Open village shop NPC menu (cmd 33: nro.am.Q(npcId)), read the actual menu labels from nro.cr.a (nro.cL.t),
+                            // and confirm the exact "Cửa hàng" option (cmd 32: nro.am.a(short, byte)) instead of blindly assuming index 0.
                             boolean sentOpen = false;
                             boolean sentConfirm = false;
+                            int shopMenuIdx = 0;
+                            String menuDiag = "";
                             if (openedNpcId >= 0) {
                                 try {
                                     Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
                                     if (mOpenNpc != null) {
                                         mOpenNpc.invoke(amInst, Integer.valueOf(openedNpcId));
                                         sentOpen = true;
-                                        Thread.sleep(700);
+                                        Thread.sleep(900);
+                                    }
+                                } catch (Throwable ignored) {}
+                                try {
+                                    Class<?> clsCr = getGameClass("nro.cr");
+                                    Field fMenu = (clsCr != null) ? getTypedFieldByTypeName(clsCr, "a", "nro.cL") : null;
+                                    Object menuObj = (fMenu != null) ? fMenu.get(null) : null;
+                                    if (menuObj != null) {
+                                        Field fVec = getTypedFieldByTypeName(menuObj.getClass(), "t", "nro.cS");
+                                        Object rawVec = (fVec != null) ? fVec.get(menuObj) : null;
+                                        if (rawVec instanceof Vector) {
+                                            Vector mv = (Vector) rawVec;
+                                            StringBuilder msb = new StringBuilder();
+                                            int foundIdx = -1;
+                                            for (int mi = 0; mi < mv.size(); mi++) {
+                                                Object cmdObj = mv.elementAt(mi);
+                                                if (cmdObj == null) continue;
+                                                String lbl = "";
+                                                Field fLbl = getTypedField(cmdObj.getClass(), "a", String.class);
+                                                if (fLbl != null && fLbl.get(cmdObj) != null) {
+                                                    lbl = String.valueOf(fLbl.get(cmdObj));
+                                                } else {
+                                                    Field fLbl2 = getTypedField(cmdObj.getClass(), "J", String.class);
+                                                    if (fLbl2 != null && fLbl2.get(cmdObj) != null) lbl = String.valueOf(fLbl2.get(cmdObj));
+                                                }
+                                                if (msb.length() > 0) msb.append("|");
+                                                msb.append(mi).append(":").append(lbl.replace('\n', ' ').trim());
+                                                String lowLbl = lbl.toLowerCase(Locale.ROOT);
+                                                if (foundIdx < 0 && (lowLbl.contains("cửa hàng") || lowLbl.contains("cua hang") || lowLbl.contains("mua bán") || lowLbl.contains("shop"))) {
+                                                    foundIdx = mi;
+                                                }
+                                            }
+                                            menuDiag = msb.toString();
+                                            if (foundIdx >= 0) shopMenuIdx = foundIdx;
+                                        }
                                     }
                                 } catch (Throwable ignored) {}
                                 try {
                                     Method mConfirmMenu = getTypedMethod(clsAm, "a", false, void.class, short.class, byte.class);
                                     if (mConfirmMenu != null) {
-                                        mConfirmMenu.invoke(amInst, Short.valueOf((short) openedNpcId), Byte.valueOf((byte) 0));
+                                        mConfirmMenu.invoke(amInst, Short.valueOf((short) openedNpcId), Byte.valueOf((byte) shopMenuIdx));
                                         sentConfirm = true;
-                                        Thread.sleep(900);
+                                        Thread.sleep(1000);
                                     }
                                 } catch (Throwable ignored) {}
                             }
 
                             Method mSell = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class);
-                            sellDiag = "map=" + curMap + ",npc=" + openedNpcId + "/" + npcCount + ",open=" + sentOpen + ",confirm=" + sentConfirm + ",mSell=" + (mSell != null);
+                            sellDiag = "map=" + curMap + ",npc=" + openedNpcId + "/" + npcCount + ",open=" + sentOpen + ",confirm=" + sentConfirm + "@" + shopMenuIdx + ",menu=[" + menuDiag + "],mSell=" + (mSell != null);
                             if (mSell != null) {
                                 sellNow = findTrashSlotsByAction("sell");
                                 for (int i = sellNow.size() - 1; i >= 0 && running; i--) {
@@ -4432,6 +4527,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 } else {
                     lcduiStuckSinceMs = 0L;
                 }
+
+                // Auto-dismiss "Đã có bản cập nhật mới" popup (click "Không") safely
+                maybeAutoDismissUpdateDialog();
 
                 // Check current status so we can auto-click "Tải dữ liệu" even before login/AutoFarm starts
                 Map<String, Object> st = getStatus();
