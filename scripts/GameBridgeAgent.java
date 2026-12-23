@@ -3667,7 +3667,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                 if (confirmed) {
                                     dropped++;
                                     bagCleanedCount++;
-                                    Thread.sleep(220);
+                                    Thread.sleep(1050); // Respect server drop cooldown between multiple drops
                                 } else {
                                     anyDropFailed = true;
                                     System.out.println("[CLEAN_BAG] Server did not drop bag slot " + (slot + 1) + " on map " + origMap);
@@ -3700,6 +3700,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         if (curMap == homeMap) {
                             Thread.sleep(700);
                             int shopNpcId = 7 + gender;
+                            int openedNpcId = -1;
                             try {
                                 Class<?> clsCt = getGameClass("nro.ct");
                                 Class<?> clsF = getGameClass("nro.F");
@@ -3721,16 +3722,28 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                             if (fX != null && fY != null) {
                                                 tx = fX.getInt(npc);
                                                 ty = fY.getInt(npc);
+                                                openedNpcId = nid;
                                                 if (nid == shopNpcId) break;
                                             }
                                         }
                                     }
                                     if (tx >= 0 && ty >= 0) {
                                         mTp.invoke(null, Integer.valueOf(tx), Integer.valueOf(ty));
-                                        Thread.sleep(500);
+                                        Thread.sleep(450);
                                     }
                                 }
                             } catch (Throwable ignored) {}
+
+                            // Open village shop NPC menu (cmd 33: nro.am.Q(npcId)) so server permits SALE_ITEM (cmd 7)
+                            if (openedNpcId >= 0) {
+                                try {
+                                    Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
+                                    if (mOpenNpc != null) {
+                                        mOpenNpc.invoke(amInst, Integer.valueOf(openedNpcId));
+                                        Thread.sleep(600);
+                                    }
+                                } catch (Throwable ignored) {}
+                            }
 
                             Method mSell = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class);
                             if (mSell != null) {
@@ -3741,10 +3754,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     Object itemBefore = bag[slot];
                                     if (itemBefore == null || !"sell".equals(getTrashActionForItem(itemBefore))) continue;
                                     mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
-                                    Thread.sleep(260);
+                                    Thread.sleep(300);
                                     mSell.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
                                     boolean confirmed = false;
-                                    long confirmDeadline = System.currentTimeMillis() + 1400L;
+                                    long confirmDeadline = System.currentTimeMillis() + 1600L;
                                     while (System.currentTimeMillis() < confirmDeadline) {
                                         Thread.sleep(200);
                                         rawBag = fBag.get(myChar);
@@ -3760,7 +3773,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     if (confirmed) {
                                         sold++;
                                         bagCleanedCount++;
-                                        Thread.sleep(250);
+                                        Thread.sleep(700);
                                     } else {
                                         anySellFailed = true;
                                         break;
@@ -3769,6 +3782,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             } else {
                                 anySellFailed = true;
                             }
+                            try { dismissDialog(); } catch (Throwable ignored) {}
                         } else {
                             anySellFailed = true;
                         }
@@ -3898,7 +3912,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     }
 
                     Thread.sleep(700);
-                    // Teleport to chest NPC (templateId == 3) or first NPC inside the house
+                    // Teleport to chest NPC (templateId == 3) or first NPC inside the house, then open it via cmd 33 (nro.am.Q)
+                    int chestNpcId = -1;
                     try {
                         Class<?> clsCt = getGameClass("nro.ct");
                         Class<?> clsF = getGameClass("nro.F");
@@ -3920,17 +3935,19 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     if (tx < 0) {
                                         tx = fX.getInt(npc);
                                         ty = fY.getInt(npc);
+                                        chestNpcId = nid;
                                     }
                                     if (nid == 3) {
                                         tx = fX.getInt(npc);
                                         ty = fY.getInt(npc);
+                                        chestNpcId = nid;
                                         break;
                                     }
                                 }
                             }
                             if (tx >= 0 && ty >= 0) {
                                 mTp.invoke(null, Integer.valueOf(tx), Integer.valueOf(ty));
-                                Thread.sleep(500);
+                                Thread.sleep(450);
                             }
                         }
                     } catch (Throwable ignored) {}
@@ -3944,6 +3961,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     }
                     itemBefore = src[slot];
 
+                    // nro.am.Q(npcId) -> cmd 33 (open chest NPC session first)
                     // nro.am.d(byte type, byte id) -> cmd -40 (GET_ITEM): 1 = BAG->BOX, 0 = BOX->BAG
                     Class<?> clsAm = getGameClass("nro.am");
                     Method mAmA = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
@@ -3953,11 +3971,20 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         lastCleanStatus = "Không tìm thấy hàm chuyển rương (nro.am.d).";
                         return;
                     }
+                    if (chestNpcId >= 0) {
+                        try {
+                            Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
+                            if (mOpenNpc != null) {
+                                mOpenNpc.invoke(amInst, Integer.valueOf(chestNpcId));
+                                Thread.sleep(650);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
                     byte typeByte = toBox ? (byte) 1 : (byte) 0;
                     mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
 
                     boolean confirmed = false;
-                    long confirmDeadline = System.currentTimeMillis() + 1800L;
+                    long confirmDeadline = System.currentTimeMillis() + 2000L;
                     while (System.currentTimeMillis() < confirmDeadline) {
                         Thread.sleep(200);
                         rawSrc = fSrc.get(myChar);
@@ -3970,13 +3997,17 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         }
                     }
 
+                    // Close any chest/NPC popup before flying back
+                    try { dismissDialog(); } catch (Throwable ignored) {}
+
                     if (confirmed) {
                         lastCleanStatus = (toBox ? "Đã cất " : "Đã lấy ") + itemName +
                             (returnMap >= 0 && returnMap != houseMap ? " — đang quay lại Map " + returnMap + "." : ".");
-                        System.out.println("[BOX_TRANSFER] Confirmed " + direction + " slot=" + (slot + 1) + " (" + itemName + ")");
+                        System.out.println("[BOX_TRANSFER] Confirmed " + direction + " slot=" + (slot + 1) + " (" + itemName + ", npc=" + chestNpcId + ")");
                     } else {
-                        lastCleanStatus = "Chưa " + (toBox ? "cất được " : "lấy được ") + itemName + " (có thể rương/hành trang đã đầy).";
-                        System.out.println("[BOX_TRANSFER] Server did not move " + direction + " slot=" + (slot + 1) + " (" + itemName + ")");
+                        lastCleanStatus = "Chưa " + (toBox ? "cất được " : "lấy được ") + itemName +
+                            " (map " + houseMap + ", npc=" + chestNpcId + ", slot=" + (slot + 1) + ").";
+                        System.out.println("[BOX_TRANSFER] Server did not move " + direction + " slot=" + (slot + 1) + " (" + itemName + ", npc=" + chestNpcId + ")");
                     }
 
                     // Goback to previous map & zone immediately
