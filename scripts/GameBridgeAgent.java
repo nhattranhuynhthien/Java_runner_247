@@ -3891,21 +3891,37 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     Object[] bag = (Object[]) rawBag;
 
                     boolean anyDropFailed = false;
+                    String dropDiag = "";
                     // Step 1: Drop items marked "drop" RIGHT AT the current map (NO trip back to Home village!)
                     List<Integer> dropNow = findTrashSlotsByAction("drop");
                     if (!dropNow.isEmpty()) {
                         Method mDrop = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, byte.class, short.class);
                         if (mDrop != null) {
                             for (int i = dropNow.size() - 1; i >= 0 && running; i--) {
+                                rawBag = fBag.get(myChar);
+                                if (rawBag instanceof Object[]) bag = (Object[]) rawBag;
                                 int slot = dropNow.get(i).intValue();
                                 if (slot < 0 || slot >= bag.length) continue;
                                 Object itemBefore = bag[slot];
                                 if (itemBefore == null || !"drop".equals(getTrashActionForItem(itemBefore))) continue;
+                                int tplId = -1, itemType = -1;
+                                try {
+                                    Field fTpl = getTypedFieldByTypeName(itemBefore.getClass(), "a", "nro.cH");
+                                    Object tpl = (fTpl != null) ? fTpl.get(itemBefore) : null;
+                                    if (tpl != null) {
+                                        Field fId = getTypedField(tpl.getClass(), "N", short.class);
+                                        if (fId != null) tplId = fId.getShort(tpl) & 0xFFFF;
+                                        Field fType = getTypedField(tpl.getClass(), "aJ", byte.class);
+                                        if (fType != null) itemType = fType.getByte(tpl);
+                                    }
+                                } catch (Throwable ignored) {}
+
                                 mDrop.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Byte.valueOf((byte) slot), Short.valueOf((short) -1));
-                                Thread.sleep(200);
+                                // Wait comfortably past live RTT (~250-350ms) so server finishes queuing the drop confirmation before action=2
+                                Thread.sleep(750);
                                 mDrop.invoke(amInst, Byte.valueOf((byte) 2), Byte.valueOf((byte) 1), Byte.valueOf((byte) slot), Short.valueOf((short) -1));
                                 boolean confirmed = false;
-                                long deadline = System.currentTimeMillis() + 1400L;
+                                long deadline = System.currentTimeMillis() + 2000L;
                                 while (System.currentTimeMillis() < deadline) {
                                     Thread.sleep(200);
                                     rawBag = fBag.get(myChar);
@@ -3918,18 +3934,41 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                         }
                                     }
                                 }
+                                if (!confirmed) {
+                                    // Retry once using actual item templateId for equippable gear (type 0..4) if server ignored template=-1
+                                    if (itemType >= 0 && itemType <= 4 && tplId >= 0) {
+                                        mDrop.invoke(amInst, Byte.valueOf((byte) 1), Byte.valueOf((byte) 1), Byte.valueOf((byte) slot), Short.valueOf((short) tplId));
+                                        Thread.sleep(750);
+                                        mDrop.invoke(amInst, Byte.valueOf((byte) 2), Byte.valueOf((byte) 1), Byte.valueOf((byte) slot), Short.valueOf((short) tplId));
+                                        long retryDeadline = System.currentTimeMillis() + 1800L;
+                                        while (System.currentTimeMillis() < retryDeadline) {
+                                            Thread.sleep(200);
+                                            rawBag = fBag.get(myChar);
+                                            if (rawBag instanceof Object[]) {
+                                                Object[] curBag = (Object[]) rawBag;
+                                                if (slot >= curBag.length || curBag[slot] != itemBefore) {
+                                                    confirmed = true;
+                                                    bag = curBag;
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (confirmed) {
                                     dropped++;
                                     bagCleanedCount++;
                                     Thread.sleep(1050); // Respect server drop cooldown between multiple drops
                                 } else {
                                     anyDropFailed = true;
-                                    System.out.println("[CLEAN_BAG] Server did not drop bag slot " + (slot + 1) + " on map " + origMap);
+                                    dropDiag = "drop_fail:slot=" + slot + ",id=" + tplId + ",type=" + itemType;
+                                    System.out.println("[CLEAN_BAG] Server did not drop bag slot " + (slot + 1) + " on map " + origMap + " (" + dropDiag + ")");
                                     break;
                                 }
                             }
                         } else {
                             anyDropFailed = true;
+                            dropDiag = "mDrop=null";
                         }
                     }
 
@@ -4142,11 +4181,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         lastSellFailMs = 0L;
                     }
 
+                    String failDetails = "";
+                    if (anyDropFailed && !dropDiag.isEmpty()) failDetails += " [" + dropDiag + "]";
+                    if (anySellFailed && !sellDiag.isEmpty()) failDetails += " [" + sellDiag + "]";
+
                     boolean anyFailed = anyDropFailed || anySellFailed;
                     if (anyFailed && dropped == 0 && sold == 0) {
-                        lastCleanStatus = "Chưa vứt/bán được đồ rác (bước lỗi tạm chờ thử lại)." + (anySellFailed ? " [" + sellDiag + "]" : "");
+                        lastCleanStatus = "Chưa vứt/bán được đồ rác (bước lỗi tạm chờ thử lại)." + failDetails;
                     } else if (anyFailed) {
-                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món" + (anySellFailed ? " (bán lỗi, vẫn tiếp tục tự vứt tại map)" : " (vứt lỗi, tạm chờ 60s)") + (anySellFailed ? " [" + sellDiag + "]" : "");
+                        lastCleanStatus = "Đã vứt " + dropped + " / bán " + sold + " món" + (anySellFailed ? " (bán lỗi, vẫn tiếp tục tự vứt tại map)" : " (vứt lỗi, tạm chờ 60s)") + failDetails;
                     } else if (skippedSellBackoff) {
                         lastCleanStatus = "Đã vứt " + dropped + " món tại map (tạm bỏ qua bán tại làng do đang chờ 5 phút).";
                     } else {
