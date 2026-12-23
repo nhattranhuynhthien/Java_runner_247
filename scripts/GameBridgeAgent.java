@@ -815,14 +815,81 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     }
 
     private static volatile long lastLaunchAttemptMs = 0L;
+    private static volatile int launchAttempts = 0;
+    private static volatile boolean startupErrorDetected = false;
+
+    private static boolean containsErrorText(Component comp) {
+        if (comp == null) return false;
+        try {
+            if (comp instanceof java.awt.Dialog) {
+                String title = ((java.awt.Dialog) comp).getTitle();
+                if (title != null && title.toLowerCase(Locale.ROOT).contains("unable to start")) {
+                    return true;
+                }
+            }
+            if (comp instanceof javax.swing.JLabel) {
+                String t = ((javax.swing.JLabel) comp).getText();
+                if (t != null) {
+                    String low = t.toLowerCase(Locale.ROOT);
+                    if (low.contains("unable to start") || low.contains("nullpointerexception")) return true;
+                }
+            } else if (comp instanceof javax.swing.text.JTextComponent) {
+                String t = ((javax.swing.text.JTextComponent) comp).getText();
+                if (t != null) {
+                    String low = t.toLowerCase(Locale.ROOT);
+                    if (low.contains("unable to start") || low.contains("nro.hero68.startapp")) return true;
+                }
+            }
+            if (comp instanceof Container) {
+                Component[] children = ((Container) comp).getComponents();
+                for (int i = 0; i < children.length; i++) {
+                    if (containsErrorText(children[i])) return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    // Detect MicroEmulator's modal Swing "Unable to start MIDlet, java.lang.NullPointerException" dialog
+    public static boolean hasSwingStartupErrorDialog() {
+        try {
+            Window[] windows = Window.getWindows();
+            for (int i = 0; i < windows.length; i++) {
+                Window w = windows[i];
+                if (w != null && w.isShowing() && (w instanceof java.awt.Dialog) && containsErrorText(w)) {
+                    startupErrorDetected = true;
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
 
     // Automatically launch the selected MIDlet if MicroEmulator has finished booting into the Launcher screen
     public static synchronized boolean autoLaunchMidletIfNeeded() {
         try {
+            if (hasSwingStartupErrorDialog()) {
+                System.out.println("[BRIDGE] Detected modal 'Unable to start MIDlet' dialog; triggering clean JVM restart...");
+                scheduleCleanJvmRestart();
+                return false;
+            }
             if (isMidletLoaded()) return true;
             if (!isDeviceReady()) return false;
+            // Ensure at least one showing AWT/Swing window exists before calling initMIDlet(true)
+            boolean anyWindowShowing = false;
+            try {
+                Window[] ws = Window.getWindows();
+                for (int i = 0; i < ws.length; i++) {
+                    if (ws[i] != null && ws[i].isShowing()) {
+                        anyWindowShowing = true;
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (!anyWindowShowing) return false;
+
             long now = System.currentTimeMillis();
-            if (now - lastLaunchAttemptMs < 2500L) return false;
+            if (now - lastLaunchAttemptMs < 3500L) return false;
 
             Class<?> mbCls = Class.forName("org.microemu.MIDletBridge", false, ClassLoader.getSystemClassLoader());
             Method mGetCur = mbCls.getMethod("getCurrentMIDlet");
@@ -830,10 +897,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             if (cur != null && cur.getClass().getName().endsWith("Launcher")) {
                 // DragonBoy static singletons (nro.cr/nro.br/nro.hero68) cannot be cleanly re-initialized
                 // inside MicroEmulator's reused MIDletClassLoader after notifyDestroyed(); trigger a clean JVM restart.
-                if (everLoadedMidlet) {
+                if (everLoadedMidlet || launchAttempts >= 2) {
                     lastLaunchAttemptMs = now;
                     cachedClassLoader = null;
-                    System.out.println("[BRIDGE] Launcher Start screen detected after previous session; restarting JVM cleanly to auto-start game...");
+                    System.out.println("[BRIDGE] Launcher Start screen stuck/post-session (attempts=" + launchAttempts + "); restarting JVM cleanly...");
                     scheduleCleanJvmRestart();
                     return false;
                 }
@@ -859,7 +926,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                 Field fCommon = cur.getClass().getDeclaredField("common");
                 fCommon.setAccessible(true);
-                Object common = fCommon.get(cur);
+                final Object common = fCommon.get(cur);
                 if (common == null) return false;
 
                 // Clear midletClassOrUrl once Launcher menuList & entry are populated so initMIDlet(true) starts the MIDlet directly without re-opening the JAR
@@ -872,10 +939,23 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                 cachedClassLoader = null;
                 lastLaunchAttemptMs = now;
+                launchAttempts++;
                 Class<?> commonIface = Class.forName("org.microemu.app.CommonInterface", false, ClassLoader.getSystemClassLoader());
-                Method mInit = commonIface.getMethod("initMIDlet", boolean.class);
-                mInit.invoke(common, Boolean.TRUE);
-                System.out.println("[BRIDGE] Auto-launched MIDlet from MicroEmulator Launcher!");
+                final Method mInit = commonIface.getMethod("initMIDlet", boolean.class);
+                // Dispatch initMIDlet(true) on the Swing EDT instead of arbitrary HTTP worker threads
+                // to prevent MIDletBridge/Display NullPointerExceptions during nro.hero68.startApp() -> nro.br.a().
+                javax.swing.SwingUtilities.invokeLater(new Runnable() {
+                    public void run() {
+                        try {
+                            mInit.invoke(common, Boolean.TRUE);
+                            System.out.println("[BRIDGE] Auto-launched MIDlet from MicroEmulator Launcher on EDT!");
+                        } catch (Throwable invokeErr) {
+                            startupErrorDetected = true;
+                            System.out.println("[BRIDGE] EDT initMIDlet failed; restarting JVM cleanly: " + invokeErr);
+                            scheduleCleanJvmRestart();
+                        }
+                    }
+                });
                 return true;
             }
         } catch (Throwable t) {
@@ -3892,6 +3972,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                     boolean anyDropFailed = false;
                     String dropDiag = "";
+                    List<Integer> fallbackSellSlots = new ArrayList<Integer>();
                     // Step 1: Drop items marked "drop" RIGHT AT the current map (NO trip back to Home village!)
                     List<Integer> dropNow = findTrashSlotsByAction("drop");
                     if (!dropNow.isEmpty()) {
@@ -3960,10 +4041,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     bagCleanedCount++;
                                     Thread.sleep(1050); // Respect server drop cooldown between multiple drops
                                 } else {
-                                    anyDropFailed = true;
-                                    dropDiag = "drop_fail:slot=" + slot + ",id=" + tplId + ",type=" + itemType;
-                                    System.out.println("[CLEAN_BAG] Server did not drop bag slot " + (slot + 1) + " on map " + origMap + " (" + dropDiag + ")");
-                                    break;
+                                    // Plain non-SKH 0-SPL gear that could not be dropped on-map falls back to village selling
+                                    if (itemType >= 0 && itemType <= 4 && !isSkhItem(itemBefore) && !hasStarOption(itemBefore)) {
+                                        fallbackSellSlots.add(Integer.valueOf(slot));
+                                        System.out.println("[CLEAN_BAG] Drop failed for plain gear slot " + (slot + 1) + " (id=" + tplId + "); queuing village sell fallback.");
+                                    } else {
+                                        anyDropFailed = true;
+                                        dropDiag = "drop_fail:slot=" + slot + ",id=" + tplId + ",type=" + itemType;
+                                        System.out.println("[CLEAN_BAG] Server did not drop bag slot " + (slot + 1) + " on map " + origMap + " (" + dropDiag + ")");
+                                        break;
+                                    }
                                 }
                             }
                         } else {
@@ -3978,6 +4065,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     boolean skippedSellBackoff = false;
                     String sellDiag = "";
                     List<Integer> sellNow = findTrashSlotsByAction("sell");
+                    // Merge plain mob-drop gear slots that failed on-map drop into village sell fallback
+                    for (int fi = 0; fi < fallbackSellSlots.size(); fi++) {
+                        Integer fSlot = fallbackSellSlots.get(fi);
+                        if (!sellNow.contains(fSlot)) {
+                            sellNow.add(fSlot);
+                        }
+                    }
+                    Collections.sort(sellNow);
+                    final Set<Integer> fallbackSellSet = new HashSet<Integer>(fallbackSellSlots);
                     if (!manual && !sellNow.isEmpty() && lastSellFailMs > 0L && (System.currentTimeMillis() - lastSellFailMs < 300000L)) {
                         skippedSellBackoff = true;
                         sellNow = new ArrayList<Integer>();
@@ -4100,12 +4196,22 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             Method mSell = getTypedMethod(clsAm, "a", false, void.class, byte.class, byte.class, short.class);
                             sellDiag = "map=" + curMap + ",npc=" + openedNpcId + "/" + npcCount + ",open=" + sentOpen + ",confirm=" + sentConfirm + "@" + shopMenuIdx + ",menu=[" + menuDiag + "],mSell=" + (mSell != null);
                             if (mSell != null) {
-                                sellNow = findTrashSlotsByAction("sell");
+                                // Refresh sell list while preserving plain-gear fallback slots that failed on-map drop
+                                List<Integer> refreshedSell = findTrashSlotsByAction("sell");
+                                for (Integer fs : fallbackSellSet) {
+                                    if (!refreshedSell.contains(fs)) refreshedSell.add(fs);
+                                }
+                                Collections.sort(refreshedSell);
+                                sellNow = refreshedSell;
                                 for (int i = sellNow.size() - 1; i >= 0 && running; i--) {
                                     int slot = sellNow.get(i).intValue();
+                                    rawBag = fBag.get(myChar);
+                                    if (rawBag instanceof Object[]) bag = (Object[]) rawBag;
                                     if (slot < 0 || slot >= bag.length) continue;
                                     Object itemBefore = bag[slot];
-                                    if (itemBefore == null || !"sell".equals(getTrashActionForItem(itemBefore))) continue;
+                                    if (itemBefore == null || isSkhItem(itemBefore) || hasStarOption(itemBefore)) continue;
+                                    boolean isFallback = fallbackSellSet.contains(Integer.valueOf(slot));
+                                    if (!isFallback && !"sell".equals(getTrashActionForItem(itemBefore))) continue;
                                     mSell.invoke(amInst, Byte.valueOf((byte) 0), Byte.valueOf((byte) 1), Short.valueOf((short) slot));
                                     // Wait for server's ask-sell dialog response (RTT can be 250-500ms) before sending confirm (action=1)
                                     String askDlgTxt = "";
@@ -4620,6 +4726,13 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     startHttpServer();
                 }
 
+                // Detect modal Swing "Unable to start MIDlet" error dialog immediately and restart JVM cleanly
+                if (hasSwingStartupErrorDialog()) {
+                    System.out.println("[WATCHDOG] Detected modal 'Unable to start MIDlet' dialog; scheduling clean JVM restart...");
+                    scheduleCleanJvmRestart();
+                    continue;
+                }
+
                 // Always ensure MIDlet is started if MicroEmulator is sitting at the Launcher screen
                 if (!isMidletLoaded()) {
                     autoLaunchMidletIfNeeded();
@@ -4956,6 +5069,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         status.put("reconnect_attempts", reconnectAttempts);
         status.put("disconnected_sec", (dcSince > 0L) ? Math.max(0L, (System.currentTimeMillis() - dcSince) / 1000L) : 0L);
         status.put("lcdui_open", isMidletLoaded() && getNonCanvasLcduiContext() != null);
+        status.put("startup_error", startupErrorDetected || hasSwingStartupErrorDialog());
 
         // Expose active server selection & live server list from nro.ak / nro.hero68
         try {

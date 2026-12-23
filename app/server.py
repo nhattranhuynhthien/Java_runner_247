@@ -2628,10 +2628,21 @@ def emulator_ui_watchdog_worker():
                 continue
             bridge_dead_streak = 0
 
-            if st and not st.get("midlet_loaded", True):
+            if st and (st.get("startup_error") or not st.get("midlet_loaded", True)):
+                if st.get("startup_error"):
+                    print("[WATCHDOG] Phát hiện hộp lỗi 'Unable to start MIDlet', tự động restart emulator ngay...")
+                    last_restart_ts = now
+                    launcher_stuck_streak = 0
+                    try:
+                        restart_emulator(clean_cache=False)
+                        _ensure_boot_autologin_running()
+                    except Exception as re_err:
+                        print(f"[WATCHDOG] Lỗi restart emulator từ startup_error: {re_err}")
+                    time.sleep(3.0)
+                    continue
                 _trigger_launcher_start()
                 launcher_stuck_streak += 1
-                if launcher_stuck_streak >= 5 and (now - last_restart_ts > 30.0):
+                if launcher_stuck_streak >= 4 and (now - last_restart_ts > 30.0):
                     last_restart_ts = now
                     launcher_stuck_streak = 0
                     print("[WATCHDOG] MIDlet kẹt ở Launcher quá lâu, tự động restart emulator sạch...")
