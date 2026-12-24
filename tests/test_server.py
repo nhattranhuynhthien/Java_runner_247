@@ -78,7 +78,7 @@ def test_env_admin_password_login_and_logout(app_env, monkeypatch):
     # Unauthenticated / returns login page
     r_login_page = client.get("/")
     assert r_login_page.status_code == 200
-    assert "Cổng Xác Thực" in r_login_page.get_data(as_text=True)
+    assert 'id="login-form"' in r_login_page.get_data(as_text=True)
 
     # Wrong password fails with 401
     with patch("time.sleep"):
@@ -95,7 +95,8 @@ def test_env_admin_password_login_and_logout(app_env, monkeypatch):
     # Authenticated / returns main dashboard
     r_dash = client.get("/")
     assert r_dash.status_code == 200
-    assert "NRO CYBER CLOUD" in r_dash.get_data(as_text=True)
+    assert 'id="screen-canvas"' in r_dash.get_data(as_text=True)
+    assert client.get("/static/app.css").status_code == 200
 
     # Auth status
     r_st = client.get("/api/auth/status").get_json()

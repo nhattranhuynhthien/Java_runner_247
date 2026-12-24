@@ -1,396 +1,344 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="csrf-token" content="{{ csrf_token|default('') }}">
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1120'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='900' font-size='14' fill='%2322d3ee'%3ENR%3C/text%3E%3C/svg%3E">
-    <title>NRO CYBER CLOUD 24/7 • RGB Edition</title>
-    <!-- Tailwind CSS & Font Awesome -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-        * { font-family: 'Plus Jakarta Sans', sans-serif; box-sizing: border-box; }
-        .font-cyber { font-family: 'Orbitron', monospace; }
-        .font-mono { font-family: 'JetBrains Mono', monospace; }
-        
-        body {
-            margin: 0;
-            padding: 0;
-            background: #030712;
-            background-image: 
-                radial-gradient(at 0% 0%, rgba(6, 182, 212, 0.12) 0px, transparent 50%),
-                radial-gradient(at 100% 0%, rgba(236, 72, 153, 0.12) 0px, transparent 50%),
-                radial-gradient(at 50% 100%, rgba(139, 92, 246, 0.12) 0px, transparent 60%);
-            color: #f1f5f9;
-            touch-action: manipulation;
-            user-select: none;
-            -webkit-user-select: none;
-        }
-
-        .cyber-grid {
-            background-size: 36px 36px;
-            background-image: 
-                linear-gradient(to right, rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-        }
-
-        /* Screen Styling with RGB Neon Frame */
-        .screen-wrapper {
-            position: relative;
-            width: 240px;
-            height: 360px;
-            background: #000;
-            border-radius: 14px;
-            overflow: hidden;
-            border: 1px solid rgba(6, 182, 212, 0.4);
-            box-shadow: 0 0 25px -5px rgba(6, 182, 212, 0.35), 0 20px 40px rgba(0, 0, 0, 0.9);
-            touch-action: none;
-        }
-        @media (min-width: 640px) {
-            .screen-wrapper {
-                width: 288px;
-                height: 432px;
-            }
-        }
-        #screen-canvas {
-            width: 100%;
-            height: 100%;
-            display: block;
-            image-rendering: pixelated;
-            cursor: crosshair;
-            touch-action: none;
-        }
-
-        .cyber-card {
-            background: rgba(11, 17, 32, 0.85);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 16px;
-            box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.6);
-            position: relative;
-            transition: all 0.2s ease;
-        }
-        .cyber-card:hover {
-            border-color: rgba(6, 182, 212, 0.3);
-            box-shadow: 0 15px 35px -10px rgba(6, 182, 212, 0.15);
-        }
-
-        /* Gaming RGB Keypad Buttons */
-        .key-btn {
-            background: #0c1322;
-            color: #e2e8f0;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 10px;
-            font-weight: 700;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            transition: all 0.08s ease;
-            cursor: pointer;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.4);
-        }
-        .key-btn:hover {
-            background: #131d33;
-            border-color: rgba(6, 182, 212, 0.4);
-            color: #38bdf8;
-            box-shadow: 0 0 12px rgba(6, 182, 212, 0.3);
-        }
-        .key-btn:active {
-            background: #06b6d4 !important;
-            color: #000 !important;
-            transform: scale(0.92);
-            box-shadow: 0 0 18px #06b6d4 !important;
-            border-color: #38bdf8 !important;
-        }
-
-        .dpad-btn {
-            background: #0e172a;
-            color: #94a3b8;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            border-radius: 10px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            cursor: pointer;
-            transition: all 0.08s ease;
-            font-size: 16px;
-            font-weight: 800;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.5);
-        }
-        .dpad-btn:hover {
-            background: #18233c;
-            border-color: rgba(236, 72, 153, 0.5);
-            color: #f472b6;
-            box-shadow: 0 0 14px rgba(236, 72, 153, 0.35);
-        }
-        .dpad-btn:active {
-            background: #ec4899 !important;
-            color: #fff !important;
-            transform: scale(0.91);
-            box-shadow: 0 0 20px #ec4899 !important;
-        }
-
-        .mod-chip {
-            background: #0a1120;
-            border: 1px solid rgba(255, 255, 255, 0.09);
-            border-radius: 8px;
-            padding: 5px 8px;
-            font-size: 11px;
-            font-weight: 600;
-            color: #94a3b8;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            cursor: pointer;
-            transition: all 0.1s ease;
-        }
-        .mod-chip:hover {
-            border-color: rgba(6, 182, 212, 0.4);
-            color: #38bdf8;
-            background: #101c33;
-            box-shadow: 0 0 10px rgba(6, 182, 212, 0.2);
-        }
-        .mod-chip:active {
-            transform: scale(0.93);
-            background: #06b6d4;
-            color: #030712;
-            border-color: #38bdf8;
-        }
-
-        /* Fast touch response without double-tap delay */
-        button, .key-btn, .dpad-btn, .mod-chip {
-            touch-action: manipulation;
-            user-select: none;
-            -webkit-user-select: none;
-            -webkit-tap-highlight-color: transparent;
-        }
-        button i, button span, .key-btn i, .dpad-btn i, .mod-chip i {
-            pointer-events: none;
-        }
-
-        /* Scrollbar */
-        ::-webkit-scrollbar { width: 4px; height: 4px; }
-        ::-webkit-scrollbar-track { background: #030712; }
-        ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
-    </style>
+    <meta name="theme-color" content="#cfe8dc" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#0e2529" media="(prefers-color-scheme: dark)">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ffb21c'/%3E%3Cg fill='%23c4211d'%3E%3Ccircle cx='11.5' cy='11.5' r='3'/%3E%3Ccircle cx='20.5' cy='11.5' r='3'/%3E%3Ccircle cx='11.5' cy='20.5' r='3'/%3E%3Ccircle cx='20.5' cy='20.5' r='3'/%3E%3C/g%3E%3C/svg%3E">
+    <title>NRO Cloud</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body class="flex flex-col min-h-screen cyber-grid">
+<body data-view="play">
 
-    <!-- Header bar -->
-    <header class="bg-slate-950/90 backdrop-blur-md border-b border-cyan-500/20 px-3 py-2.5 sticky top-0 z-40 shadow-lg shadow-black/50">
-        <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2.5">
-            <!-- Brand & Status -->
-            <div class="flex items-center gap-3">
-                <div class="w-8 h-8 rounded-xl bg-gradient-to-tr from-cyan-500 via-indigo-600 to-fuchsia-500 p-[1.5px] shadow-md shadow-cyan-500/30">
-                    <div class="w-full h-full bg-slate-950 rounded-xl flex items-center justify-center font-cyber text-xs font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-fuchsia-400">
-                        NR
-                    </div>
-                </div>
-                <div>
-                    <div class="flex items-center gap-1.5">
-                        <span class="font-cyber font-black text-xs sm:text-sm text-slate-100 tracking-wider">NRO CLOUD</span>
-                        <span class="text-[9px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 font-mono font-bold border border-cyan-500/30 uppercase tracking-widest flex items-center gap-1">
-                            <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span> RGB PRO
-                        </span>
-                    </div>
-                    <div class="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
-                        <span id="badge-running" class="flex items-center gap-1 text-emerald-400 font-sans font-semibold">
-                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                            <span id="txt-status">Trực tuyến 24/7</span>
-                        </span>
-                        <span>•</span>
-                        <span id="txt-uptime" class="text-cyan-300">0m</span>
-                        <span>•</span>
-                        <span id="txt-ram" class="text-slate-400">RAM: --</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Header Controls -->
-            <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
-                <!-- Security / Change Credentials -->
-                <button id="btn-open-change-auth" class="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 border border-white/10 hover:border-cyan-500/30 text-xs text-slate-300 flex items-center justify-center font-semibold gap-1.5 transition" title="Quản lý tài khoản & mật khẩu đăng nhập">
-                    <i class="fa-solid fa-lock text-[11px] text-cyan-400"></i>
-                    <span>Bảo Mật</span>
-                </button>
-
-                <!-- Logout / Lock -->
-                <button id="btn-logout" class="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 active:scale-95 border border-rose-500/30 text-xs text-rose-300 flex items-center justify-center font-semibold gap-1.5 transition" title="Khóa màn hình và đăng xuất an toàn">
-                    <i class="fa-solid fa-power-off text-[11px] text-rose-400"></i>
-                    <span>Khóa</span>
-                </button>
-
-                <!-- Stream Mode -->
-                <select id="select-fps" class="bg-slate-900 border border-white/10 hover:border-cyan-500/30 rounded-lg text-xs px-2 py-1 text-slate-300 focus:outline-none font-mono">
-                    <option value="ws:20" selected>20 FPS (Live • Siêu mượt)</option>
-                    <option value="ws:12">12 FPS (Live • Mượt)</option>
-                    <option value="ws:5">5 FPS (Live • Tiết kiệm)</option>
-                    <option value="0">Tạm dừng (Eco)</option>
-                </select>
-
-                <!-- Refresh frame -->
-                <button id="btn-refresh" class="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 border border-white/10 hover:border-cyan-500/30 text-xs text-slate-300 flex items-center justify-center font-medium transition" title="Làm mới khung hình">
-                    <i class="fa-solid fa-rotate-right mr-1 text-[10px]"></i> Làm mới
-                </button>
-
-                <!-- Download Screen -->
-                <button id="btn-download-shot" class="h-7 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 border border-white/10 hover:border-cyan-500/30 text-xs text-slate-300 flex items-center justify-center font-medium transition" title="Tải ảnh màn hình HD">
-                    <i class="fa-solid fa-camera mr-1 text-[10px]"></i> Tải ảnh
-                </button>
-
-                <!-- Upload ROM -->
-                <button id="btn-open-upload" class="h-7 px-2.5 rounded-lg bg-gradient-to-r from-cyan-600/30 to-fuchsia-600/30 hover:from-cyan-600/50 hover:to-fuchsia-600/50 text-cyan-200 border border-cyan-500/40 text-xs font-bold flex items-center transition" title="Đổi file mod JAR">
-                    <i class="fa-solid fa-file-arrow-up mr-1 text-[10px]"></i> Đổi Mod
-                </button>
-            </div>
-        </div>
+    <header class="topbar">
+        <h1 class="brand">NRO Cloud</h1>
+        <span id="badge-running" class="server-state t-ok">
+            <span class="dot"></span>
+            <span id="txt-status">Đang kiểm tra</span>
+        </span>
+        <span class="hint only-wide">Đã chạy <span id="txt-uptime">--</span></span>
+        <span id="txt-ram" class="hint only-wide">RAM: --</span>
+        <button id="btn-logout" class="btn" title="Khóa trang và đăng xuất">Đăng xuất</button>
     </header>
 
-    <!-- Main Workspace -->
-    <main class="flex-1 max-w-7xl mx-auto w-full p-2 sm:p-4 flex flex-col items-center">
-        
-        <!-- Default Credentials Alert Banner -->
-        <div id="default-pin-warning" class="hidden w-full max-w-xl mb-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/35 text-amber-300 text-xs flex items-center justify-between gap-3 shadow-lg backdrop-blur">
-            <div class="flex items-center gap-2">
-                <i class="fa-solid fa-triangle-exclamation text-amber-400 text-sm flex-shrink-0"></i>
-                <span><strong>Cần cấu hình đăng nhập:</strong> Hãy đặt <code class="font-mono text-amber-200">ADMIN_PASSWORD</code> dài ít nhất 12 ký tự trong biến môi trường rồi khởi động lại dịch vụ.</span>
+    <div id="default-pin-warning" class="notice hidden">
+        <span><strong>Chưa đặt mật khẩu quản trị.</strong> Đặt biến môi trường ADMIN_PASSWORD dài ít nhất 12 ký tự rồi khởi động lại dịch vụ.</span>
+        <button id="btn-banner-change-pin" class="btn">Đổi mật khẩu</button>
+    </div>
+    <div id="server-alert" class="notice hidden" role="status">
+        <span id="server-alert-text">Đang kiểm tra kết nối...</span>
+        <button id="btn-fix-stuck" class="btn">Chống kẹt</button>
+    </div>
+
+    <main class="desk">
+        <!-- Màn hình và bàn phím là một chiếc máy -->
+        <div class="play">
+            <section class="handset" aria-label="Máy chơi game">
+                <div class="bezel">
+                    <div class="screen-wrapper" id="screen-container">
+                        <canvas id="screen-canvas" width="240" height="360" aria-label="Màn hình game"></canvas>
+                        <div id="stream-hud" class="hud">Đang kết nối</div>
+                        <div id="screen-overlay" class="screen-overlay"><span id="overlay-text">Đang kết nối game...</span></div>
+                        <div id="touch-marker" class="touch-marker hidden"></div>
+                    </div>
+                </div>
+
+                <div class="softkeys">
+                    <button class="key" data-key="f1" title="Phím chọn trái (F1): menu, hủy">Trái</button>
+                    <button class="key" data-key="backspace" title="Xóa một ký tự">Xóa</button>
+                    <button class="key" data-key="f2" title="Phím chọn phải (F2): OK, đóng">Phải</button>
+                </div>
+
+                <div class="keys">
+                    <div class="dpad">
+                        <button class="pad pad-up" data-key="up" aria-label="Lên"><svg viewBox="0 0 20 20"><path d="M10 4l7 11H3z"/></svg></button>
+                        <button class="pad pad-left" data-key="left" aria-label="Trái"><svg viewBox="0 0 20 20"><path d="M4 10l11-7v14z"/></svg></button>
+                        <div class="pad-mid">
+                            <button class="ball" data-key="ok" aria-label="OK" title="OK (Enter)"><svg viewBox="0 0 60 60"><defs><path id="star" d="M0-6.4l1.9 4.3 4.6.5-3.5 3.1 1 4.6L0 3.7l-4 2.4 1-4.6-3.5-3.1 4.6-.5z"/></defs><use href="#star" x="22" y="23"/><use href="#star" x="38" y="23"/><use href="#star" x="22" y="39"/><use href="#star" x="38" y="39"/></svg></button>
+                        </div>
+                        <button class="pad pad-right" data-key="right" aria-label="Phải"><svg viewBox="0 0 20 20"><path d="M16 10L5 3v14z"/></svg></button>
+                        <button class="pad pad-down" data-key="down" aria-label="Xuống"><svg viewBox="0 0 20 20"><path d="M10 16L3 5h14z"/></svg></button>
+                    </div>
+                    <div class="numpad">
+                        <button class="key" data-key="1">1</button>
+                        <button class="key" data-key="2">2</button>
+                        <button class="key" data-key="3">3</button>
+                        <button class="key" data-key="4">4</button>
+                        <button class="key" data-key="5">5</button>
+                        <button class="key" data-key="6">6</button>
+                        <button class="key" data-key="7">7</button>
+                        <button class="key" data-key="8">8</button>
+                        <button class="key" data-key="9">9</button>
+                        <button class="key" data-key="star">*</button>
+                        <button class="key" data-key="0">0</button>
+                        <button class="key" data-key="hash">#</button>
+                    </div>
+                </div>
+            </section>
+
+            <div class="screen-tools">
+                <button id="btn-anti-stuck" class="btn" title="Bỏ qua thông báo mất sóng hoặc hộp thoại bị kẹt">Chống kẹt</button>
+                <button id="btn-refresh" class="btn" title="Lấy lại khung hình mới">Làm mới</button>
+                <button id="btn-download-shot" class="btn" title="Tải ảnh màn hình về máy">Chụp ảnh</button>
+                <select id="select-fps" aria-label="Tốc độ hình">
+                    <option value="ws:20" selected>20 hình/giây, mượt nhất</option>
+                    <option value="ws:12">12 hình/giây</option>
+                    <option value="ws:5">5 hình/giây, tiết kiệm mạng</option>
+                    <option value="0">Tạm dừng hình</option>
+                </select>
             </div>
-            <button id="btn-banner-change-pin" class="px-2.5 py-1.5 rounded-lg bg-amber-500/30 hover:bg-amber-500/40 text-amber-100 font-bold text-[11px] whitespace-nowrap border border-amber-500/40 transition active:scale-95">
-                Đổi Mật Khẩu
-            </button>
         </div>
 
-        <!-- Action Notification Banner -->
-        <div id="server-alert" class="hidden w-full max-w-md mb-2 p-2 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs flex items-center justify-between">
-            <span id="server-alert-text">Đang kiểm tra kết nối...</span>
-            <button id="btn-fix-stuck" class="px-2 py-0.5 rounded bg-amber-500/30 hover:bg-amber-500/40 text-amber-200 font-semibold text-[10px]">
-                Chống Kẹt
-            </button>
-        </div>
-
-        <div class="w-full flex flex-col lg:flex-row items-center lg:items-start justify-center gap-4 xl:gap-5">
-            
-            <!-- LEFT: Screen & Immediate Quick Tools -->
-            <div class="w-full max-w-[340px] lg:w-[296px] xl:w-[320px] shrink-0 flex flex-col items-center gap-2.5">
-                <!-- Screen Frame -->
-                <div class="screen-wrapper" id="screen-container">
-                    <canvas id="screen-canvas" width="240" height="360" aria-label="DragonBoy Canvas"></canvas>
-
-                    <!-- Live Stream HUD -->
-                    <div id="stream-hud" class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-slate-950/75 border border-cyan-500/30 text-[9px] font-mono font-bold text-cyan-300 pointer-events-none backdrop-blur-sm">
-                        CONNECTING
-                    </div>
-
-                    <!-- Loading / Disconnected Overlay -->
-                    <div id="screen-overlay" class="absolute inset-0 bg-slate-950/85 backdrop-blur flex flex-col items-center justify-center text-slate-400 gap-2 transition-opacity duration-300">
-                        <div class="w-5 h-5 rounded-full border-2 border-indigo-400 border-t-transparent animate-spin"></div>
-                        <span class="text-xs font-medium" id="overlay-text">Đang kết nối game...</span>
-                    </div>
-
-                    <!-- Touch ripple marker -->
-                    <div id="touch-marker" class="hidden absolute w-5 h-5 rounded-full border border-indigo-400 bg-indigo-400/25 pointer-events-none transform -translate-x-1/2 -translate-y-1/2 transition-all duration-150"></div>
+        <div class="work">
+            <section class="hero" aria-label="Nhân vật">
+                <div class="hero-top">
+                    <span id="telemetry-dot" class="dot"></span>
+                    <h2 id="stat-char-name" class="hero-name t-mute">Chưa vào game</h2>
+                    <span id="badge-watchdog" class="tag">Chưa treo</span>
                 </div>
-
-                <!-- Emergency / Quick Screen Bar -->
-                <div class="flex items-center gap-2 w-full max-w-[288px] justify-between">
-                    <button id="btn-anti-stuck" class="flex-1 py-1.5 px-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 shadow-sm shadow-rose-950/40" title="Bỏ qua thông báo mất sóng / kẹt">
-                        <i class="fa-solid fa-hand-fist text-[11px]"></i> Chống Kẹt
-                    </button>
-
-                    <button id="btn-restart" class="flex-1 py-1.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-slate-200 border border-white/10 hover:border-cyan-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm" title="Khởi động lại emulator">
-                        <i class="fa-solid fa-arrows-rotate text-[11px] text-cyan-400"></i> Khởi Động Lại
-                    </button>
-
-                    <button id="btn-open-logs" class="py-1.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 active:scale-95 text-slate-300 border border-white/10 hover:border-fuchsia-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition shadow-sm" title="Xem nhật ký console game">
-                        <i class="fa-solid fa-terminal text-[11px] text-fuchsia-400"></i> Nhật Ký
-                    </button>
+                <p id="stat-location" class="hero-place">--</p>
+                <div class="gauges" aria-hidden="true">
+                    <span>HP</span><div class="gauge"><i id="bar-hp"></i></div>
+                    <span>KI</span><div class="gauge"><i id="bar-ki"></i></div>
                 </div>
+                <dl class="facts">
+                    <div><dt>HP / KI</dt><dd id="stat-hp-mp">--</dd></div>
+                    <div><dt>Sức mạnh</dt><dd id="stat-power">--</dd></div>
+                    <div><dt>Tiềm năng</dt><dd id="stat-potential">--</dd></div>
+                    <div><dt><button type="button" id="card-stat-bag" class="link" title="Mở kho đồ">Hành trang</button></dt><dd id="stat-bag">--</dd></div>
+                </dl>
+            </section>
 
-                <!-- Dedicated Quick Login & Game Input Section -->
-                <div class="w-full max-w-[288px] sm:max-w-[340px] cyber-card p-3.5 flex flex-col gap-2.5 shadow-xl">
-                    <div class="flex items-center justify-between text-xs font-bold text-slate-200 border-b border-white/5 pb-2">
-                        <span class="flex items-center gap-2 font-cyber tracking-wide text-cyan-300">
-                            <span class="w-2 h-2 rounded-full bg-cyan-400 shadow-sm shadow-cyan-400"></span>
-                            ĐĂNG NHẬP & PROFILES
-                        </span>
-                        <span class="text-[9px] text-fuchsia-400 font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-fuchsia-500/15 border border-fuchsia-500/25">Direct JVM 2.0</span>
-                    </div>
+            <nav class="views" aria-label="Chuyển mục">
+                <button type="button" class="only-small" data-go="play"><svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M9 6h6v6H9zM9.5 16h.01M12 16h.01M14.5 16h.01M12 18.6h.01"/></svg>Chơi</button>
+                <button type="button" data-go="farm"><svg viewBox="0 0 24 24"><path d="M13 2.5L5 14h6l-1 7.5L18.500 10H12z"/></svg>Treo máy</button>
+                <button type="button" data-go="inv"><svg viewBox="0 0 24 24"><path d="M4 9.500h16V20H4zM4 9.500L6.500 4h11L20 9.500M10 13.500h4"/></svg>Kho đồ</button>
+                <button type="button" data-go="acc"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.500 20.500c1-4.500 4-6 7.500-6s6.500 1.500 7.500 6"/></svg>Tài khoản</button>
+                <button type="button" data-go="sys"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Cài đặt</button>
+            </nav>
 
-                    <!-- Multi-Account Profile Selector (Hạng mục 5) -->
-                    <div class="bg-slate-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col gap-1.5">
-                        <div class="flex items-center justify-between text-[10px] text-slate-400">
-                            <span class="font-bold text-cyan-300 flex items-center gap-1 font-cyber">
-                                <i class="fa-solid fa-users text-[9px]"></i> Acc Đã Lưu:
-                            </span>
-                            <div class="flex items-center gap-1.5">
-                                <button type="button" id="btn-save-profile" class="px-2 py-0.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-300 border border-cyan-500/30 font-bold transition active:scale-95 text-[10px]" title="Lưu tài khoản + máy chủ + map/khu hiện tại vào danh sách">
-                                    + Lưu Acc
-                                </button>
-                                <button type="button" id="btn-delete-profile" class="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 border border-rose-500/25 font-bold transition active:scale-95 text-[10px]" title="Xóa tài khoản đang chọn khỏi danh sách">
-                                    Xóa
-                                </button>
+            <div class="sheet">
+                <!-- Treo máy -->
+                <div class="view" id="view-farm">
+                    <div class="col">
+                        <section class="sec">
+                            <h2>Treo ở đâu</h2>
+                            <div class="field">
+                                <label for="select-farm-map">Bản đồ</label>
+                                <select id="select-farm-map">
+                                <option value="-1">Giữ nguyên bản đồ hiện tại</option>
+                                <option value="xmap">Chọn bằng Xmap trong game</option>
+                                <optgroup label="Trái Đất (Map SKH 100 - 500 HP)">
+                                    <option value="0">Làng Aru (Map 0)</option>
+                                    <option value="1">Đồi hoa cúc (Map 1 - Quái Đậu Bay)</option>
+                                    <option value="2">Thung lũng tre (Map 2 - Quái Rùa Vàng)</option>
+                                    <option value="3">Rừng nấm (Map 3 - Quái Thỏ Trắng)</option>
+                                    <option value="4">Rừng xương (Map 4 - Quái Sói)</option>
+                                    <option value="5">Đảo Kame (Map 5)</option>
+                                    <option value="6">Đông Karjn (Map 6)</option>
+                                </optgroup>
+                                <optgroup label="Namếc (Map SKH 100 - 500 HP)">
+                                    <option value="7">Làng Mori (Map 7)</option>
+                                    <option value="8">Đồi nấm tím (Map 8)</option>
+                                    <option value="9">Thị trấn Moori (Map 9)</option>
+                                    <option value="10">Thung lũng Namếc (Map 10)</option>
+                                    <option value="11">Thung lũng Maima (Map 11 - Quái Thằn Lằn)</option>
+                                    <option value="12">Vực Maima (Map 12)</option>
+                                    <option value="13">Đảo Guru (Map 13)</option>
+                                </optgroup>
+                                <optgroup label="Xayda (Map SKH 100 - 500 HP)">
+                                    <option value="14">Làng Kakarot (Map 14)</option>
+                                    <option value="15">Đồi hoang (Map 15 - Quái Khủng Long)</option>
+                                    <option value="16">Làng Plant (Map 16)</option>
+                                    <option value="17">Rừng nguyên sinh (Map 17)</option>
+                                    <option value="18">Rừng thông Xayda (Map 18)</option>
+                                    <option value="19">Thành phố Vegeta (Map 19)</option>
+                                    <option value="20">Vách núi đen (Map 20)</option>
+                                </optgroup>
+                                <optgroup label="Bản đồ khác (đúng ID game)">
+                                    <option value="24">Trạm tàu vũ trụ Trái Đất (Map 24)</option>
+                                    <option value="25">Trạm tàu vũ trụ Namếc (Map 25)</option>
+                                    <option value="26">Trạm tàu vũ trụ Xayda (Map 26)</option>
+                                    <option value="27">Rừng Bamboo (Map 27)</option>
+                                    <option value="28">Rừng dương xỉ (Map 28)</option>
+                                    <option value="29">Nam Kamê (Map 29)</option>
+                                    <option value="30">Đảo Bulông (Map 30)</option>
+                                    <option value="69">Vực cấm (Map 69)</option>
+                                    <option value="70">Núi Appule (Map 70)</option>
+                                    <option value="84">Siêu thị (Map 84)</option>
+                                    <option value="104">Sân sau siêu thị (Map 104)</option>
+                                </optgroup>
+                                </select>
                             </div>
-                        </div>
-                        <div class="flex items-center gap-1.5">
-                            <select id="select-account-profile" class="flex-1 bg-slate-900 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-cyan-400 font-mono truncate cursor-pointer transition">
-                                <option value="">-- Chọn Acc đã lưu --</option>
-                            </select>
-                            <button type="button" id="btn-switch-and-farm" class="px-3 py-1 rounded-lg bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 active:scale-95 text-white font-bold text-[11px] whitespace-nowrap transition shadow-md shadow-cyan-950/60" title="Chuyển ngay sang Acc này và áp dụng Map/Khu đã lưu">
-                                Chuyển
+                            <div class="row wrap">
+                                <label class="label" for="farm-zone">Khu</label>
+                                <input type="number" id="farm-zone" class="num num-zone" min="0" max="29" value="" placeholder="Bất kỳ" title="Bỏ trống để giữ khu hiện tại">
+                                <button type="button" id="btn-quick-switch-zone" class="btn" title="Đổi sang khu này ngay">Đổi khu</button>
+                                <button type="button" id="btn-fly-selected-map" class="btn" title="Bay ngay tới bản đồ đang chọn">Bay tới đây</button>
+                                <button type="button" id="btn-open-xmap" class="btn" title="Mở bảng chọn bản đồ trên màn hình game">Mở Xmap</button>
+                            </div>
+                        </section>
+
+                        <section class="sec">
+                            <h2>Chế độ treo</h2>
+                            <button id="btn-auto-farm" class="btn btn-main btn-big" title="Bay tới bản đồ, đổi khu, bật TDLT và Tàn Sát, lọc đồ SKH, tự nhặt và giữ bản đồ">
+                                <span id="txt-auto-farm">Treo TDLT + Tàn Sát</span>
                             </button>
-                        </div>
+                            <div class="pair">
+                                <button id="btn-auto-tdlt" class="btn" title="Chỉ bật Tự động luyện tập"><span id="txt-auto-tdlt">Chỉ TDLT</span></button>
+                                <button id="btn-auto-ts" class="btn" title="Chỉ bật Tàn Sát, đánh thường không dùng kỹ năng"><span id="txt-auto-ts">Chỉ Tàn Sát</span></button>
+                            </div>
+                            <button id="btn-stop-all-auto" class="btn btn-bad" title="Dừng mọi chế độ tự động và bật lại hình ảnh bình thường">Dừng treo, bật lại đồ họa</button>
+                        </section>
+
+                        <section class="sec">
+                            <div class="sec-top">
+                                <h3>Tự mua TDLT ở Santa</h3>
+                                <span id="tdlt-buff-label" class="tag">--</span>
+                            </div>
+                            <div class="row">
+                                <select id="sel-auto-buy-tdlt" class="grow" aria-label="Khi nào tự mua TDLT">
+                                    <option value="auto">Khi treo Chỉ TDLT</option>
+                                    <option value="on">Luôn tự mua</option>
+                                    <option value="off">Không tự mua</option>
+                                </select>
+                                <input id="inp-tdlt-qty" class="num" type="number" min="1" max="20" value="1" title="Số lượng mỗi lần mua" aria-label="Số lượng mỗi lần mua">
+                                <button id="btn-buy-tdlt-now" type="button" class="btn">Mua ngay</button>
+                            </div>
+                            <div id="tdlt-buy-status" class="status-line hidden"></div>
+                        </section>
+
+                        <section class="sec">
+                            <div class="sec-top">
+                                <h3>Bùa miễn phí hằng ngày</h3>
+                                <span id="free-charm-badge" class="tag">Chờ nhận</span>
+                            </div>
+                            <label class="check"><input id="chk-auto-free-charm" type="checkbox" checked><span>Tự tới Bà Hạt Mít nhận mỗi ngày</span></label>
+                            <div class="row">
+                                <input id="inp-free-charm-kw" class="grow" type="text" maxlength="240" placeholder="Từ khóa menu (không bắt buộc)" title="Ví dụ: thưởng bùa 1h ngẫu nhiên, nhận bùa miễn phí" aria-label="Từ khóa menu nhận bùa">
+                                <button id="btn-claim-free-charm-now" type="button" class="btn">Nhận ngay</button>
+                            </div>
+                            <div id="free-charm-status" class="status-line hidden"></div>
+                        </section>
                     </div>
 
-                    <!-- Account & Password Inputs -->
-                    <div class="flex flex-col gap-2">
-                        <!-- Username Field -->
-                        <div class="flex flex-col gap-1">
-                            <div class="flex items-center justify-between text-[10px] text-slate-400">
-                                <span>Tài khoản (SĐT / Email)</span>
-                                <div class="flex items-center gap-1 font-mono text-[10px]">
-                                    <button type="button" id="btn-open-account-dialog" class="text-amber-400 hover:text-amber-300 hover:underline font-semibold" title="Tự động bấm phím mở hộp thoại Đổi tài khoản trên màn hình game">
-                                        Mở ô Đổi TK
-                                    </button>
-                                    <span class="text-slate-600">•</span>
-                                    <button type="button" id="btn-fill-user" class="text-indigo-400 hover:text-indigo-300 hover:underline" title="Chỉ gõ tài khoản vào ô hiện tại trong game">
-                                        Điền ô này (F2)
-                                    </button>
-                                </div>
+                    <div class="col">
+                        <section class="sec">
+                            <h2>Tiện ích trong game</h2>
+                            <div class="mods">
+                                <button class="mod" data-cmd="locdo" title="Bật hoặc tắt tự lọc đồ (locdo)">Lọc đồ</button>
+                                <button class="mod" data-cmd="anhat" title="Bật hoặc tắt tự nhặt đồ (anhat)">Tự nhặt</button>
+                                <button class="mod" data-cmd="gb" title="Tự quay lại bản đồ khi chết (gb)">Giữ bản đồ</button>
+                                <button class="mod" data-cmd="kvt" title="Không bị quái đẩy đi (kvt)">Khóa vị trí</button>
+                                <button class="mod" data-cmd="nb" title="Tự đổi khu khi boss xuất hiện (nb)">Né boss</button>
+                                <button class="mod" data-cmd="cflag" title="Bật cờ chống đồ sát (cflag)">Cờ PK</button>
+                                <button class="mod" data-cmd="xdh" title="Xóa đồ họa để giảm lag (xdh)">Xóa đồ họa</button>
+                                <button class="mod" data-cmd="annguoi" title="Ẩn người chơi khác (annguoi)">Ẩn người</button>
+                                <button class="mod" data-cmd="alogin" title="Tự kết nối lại khi mất sóng hoặc bảo trì (alogin)">Tự kết nối lại</button>
                             </div>
-                            <input type="text" id="login-user" placeholder="Nhập tài khoản, SĐT hoặc email..." autocomplete="username" spellcheck="false"
-                                class="w-full bg-slate-950 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono transition">
-                        </div>
+                            <div class="mods">
+                                <button class="mod" data-cmd="cd" title="Mở menu cài đặt lọc đồ trong game (cd)">Cài đặt lọc đồ...</button>
+                                <button class="mod" data-cmd="s20" title="Chạy nhanh gấp 5 lần (s20)">Chạy nhanh x5</button>
+                                <button class="mod" data-cmd="cs" title="Dùng capsule (cs)">Dùng capsule</button>
+                            </div>
+                            <div class="row">
+                                <input type="text" id="input-cmd" class="grow" placeholder="Lệnh khác, ví dụ k5 hoặc s30" aria-label="Lệnh khác" autocomplete="off">
+                                <button id="btn-send-cmd" class="btn">Gửi lệnh</button>
+                            </div>
+                        </section>
 
-                        <!-- Password Field -->
-                        <div class="flex flex-col gap-1">
-                            <div class="flex items-center justify-between text-[10px] text-slate-400">
-                                <span>Mật khẩu</span>
-                                <button type="button" id="btn-fill-pass" class="text-indigo-400 hover:text-indigo-300 hover:underline font-mono" title="Chỉ gõ mật khẩu vào ô hiện tại trong game">
-                                    Điền ô này (F2)
-                                </button>
+                        <section class="sec">
+                            <div class="sec-top">
+                                <h2>Chiêu thức</h2>
+                                <span id="stat-skill-count" class="tag">0 chiêu</span>
                             </div>
-                            <div class="relative">
-                                <input type="password" id="login-pass" placeholder="Nhập mật khẩu..." autocomplete="current-password" spellcheck="false"
-                                    class="w-full bg-slate-950 border border-white/15 rounded-lg pl-2.5 pr-14 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 font-mono transition">
-                                <button type="button" id="btn-login-toggle-mask" class="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 hover:text-white px-1.5 py-0.5 rounded bg-slate-800 border border-white/10 font-mono" title="Ẩn / Hiện mật khẩu">
-                                    <span id="login-icon-mask">Hiện</span>
-                                </button>
+                            <div id="stat-skill-list" class="list"><span class="t-mute">Chưa vào game.</span></div>
+                        </section>
+                    </div>
+                </div>
+
+                <!-- Kho đồ -->
+                <div class="view" id="view-inv">
+                    <div class="sec-top wrap">
+                        <div class="inv-tabs" role="tablist" aria-label="Chọn kho đồ">
+                            <button type="button" id="tab-inv-bag" role="tab" aria-selected="true" class="inv-tab is-on">Túi <span id="badge-inv-bag" class="tag">--</span></button>
+                            <button type="button" id="tab-inv-box" role="tab" aria-selected="false" class="inv-tab">Rương <span id="badge-inv-box" class="tag">--</span></button>
+                            <button type="button" id="tab-inv-trash" role="tab" aria-selected="false" class="inv-tab">Đồ rác <span id="badge-inv-trash" class="tag">0</span></button>
+                        </div>
+                        <span id="inv-status-pill" class="tag">Chờ game</span>
+                    </div>
+
+                    <section id="panel-inventory" class="sec" aria-label="Sức chứa">
+                        <div class="row between">
+                            <span id="inv-cap-label" class="strong">Đã dùng: -- / -- ô</span>
+                            <span id="inv-cap-free" class="t-mute">Trống: -- ô</span>
+                        </div>
+                        <div class="meter"><div id="inv-progress-bar" class="meter-fill"></div></div>
+                        <div id="inv-alert-banner" class="inv-alert hidden"><span id="inv-alert-text"></span></div>
+                        <div class="row between wrap">
+                            <label class="check" title="Dọn mỗi 30 phút hoặc khi túi còn 1 ô trống. Không đụng tới SKH, đồ có sao pha lê, đậu và ngọc.">
+                                <input type="checkbox" id="inv-auto-clean" checked><span>Tự dọn rác để chừa chỗ nhặt SKH</span>
+                            </label>
+                            <button type="button" id="btn-clean-bag" class="btn" title="Vứt và bán ngay các món trong danh sách đồ rác">Dọn rác ngay</button>
+                        </div>
+                        <div id="inv-clean-status" class="status-line hidden"></div>
+                    </section>
+
+                    <div class="inv-tools">
+                        <div class="field"><input type="text" id="inv-search" placeholder="Tìm theo tên hoặc chỉ số" aria-label="Tìm vật phẩm" autocomplete="off"></div>
+                        <div class="row">
+                            <button type="button" id="inv-filter-all" class="mini is-on">Tất cả</button>
+                            <button type="button" id="inv-filter-skh" class="mini">Chỉ SKH</button>
+                        </div>
+                        <label class="check"><input type="checkbox" id="inv-show-empty"><span>Hiện ô trống</span></label>
+                    </div>
+
+                    <div id="inv-item-list" class="items"><span class="t-mute">Chưa kết nối được với game.</span></div>
+                    <div class="row between wrap hint">
+                        <span id="inv-footer-count">0 vật phẩm</span>
+                        <span id="inv-skh-summary">SKH: 0</span>
+                        <span id="inv-footer-gold">Vàng: --</span>
+                    </div>
+
+                    <section class="sec">
+                        <div class="sec-top">
+                            <h2>Đồ kích hoạt (SKH)</h2>
+                            <span id="stat-skh-count" class="tag tag-star">0 món</span>
+                        </div>
+                        <div id="stat-skh-list" class="list scroll"><span class="t-mute">Chưa có món SKH nào.</span></div>
+                    </section>
+                </div>
+
+                <!-- Tài khoản -->
+                <div class="view" id="view-acc">
+                    <section class="sec">
+                        <h2>Đăng nhập vào game</h2>
+                        <div class="field">
+                            <div class="field-top">
+                                <label for="login-user">Tài khoản</label>
+                                <button type="button" id="btn-fill-user" class="link" title="Gõ tài khoản vào ô đang chọn trên màn hình game">Điền vào game</button>
+                            </div>
+                            <input type="text" id="login-user" placeholder="Số điện thoại hoặc email" autocomplete="username" spellcheck="false">
+                        </div>
+                        <div class="field">
+                            <div class="field-top">
+                                <label for="login-pass">Mật khẩu</label>
+                                <button type="button" id="btn-fill-pass" class="link" title="Gõ mật khẩu vào ô đang chọn trên màn hình game">Điền vào game</button>
+                            </div>
+                            <div class="reveal">
+                                <input type="password" id="login-pass" autocomplete="current-password" spellcheck="false">
+                                <button type="button" id="btn-login-toggle-mask" class="link" title="Hiện hoặc ẩn mật khẩu"><span id="login-icon-mask">Hiện</span></button>
                             </div>
                         </div>
-
-                        <!-- Server Selector Field -->
-                        <div class="flex flex-col gap-1">
-                            <div class="flex items-center justify-between text-[10px] text-slate-400">
-                                <span>Máy chủ (Server)</span>
-                                <button type="button" id="btn-switch-server" class="text-indigo-400 hover:text-indigo-300 hover:underline font-mono" title="Chỉ đổi máy chủ ngay lập tức trên màn hình hiện tại">
-                                    Đổi Server ngay
-                                </button>
+                        <div class="field">
+                            <div class="field-top">
+                                <label for="login-server">Máy chủ</label>
+                                <button type="button" id="btn-switch-server" class="link" title="Chỉ đổi máy chủ, giữ nguyên tài khoản">Đổi máy chủ ngay</button>
                             </div>
-                            <select id="login-server" class="w-full bg-slate-950 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-emerald-500 font-medium transition cursor-pointer">
-                                <option value="0">🟢 Giữ nguyên máy chủ hiện tại</option>
+                            <select id="login-server">
+                                <option value="0">Giữ nguyên máy chủ hiện tại</option>
                                 <option value="1">Vũ trụ 1 (Sao Băng)</option>
                                 <option value="2">Vũ trụ 2 (Mặt Trăng)</option>
                                 <option value="3">Vũ trụ 3 (Trái Đất)</option>
@@ -406,678 +354,120 @@
                                 <option value="13">Universe 1</option>
                             </select>
                         </div>
-
-                        <!-- Options: Remember & From Menu -->
-                        <div class="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
-                            <label class="flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-200" title="Lưu tài khoản & mật khẩu an toàn trong trình duyệt của bạn">
-                                <input type="checkbox" id="chk-remember-login" checked class="rounded bg-slate-950 border-white/20 text-emerald-500 focus:ring-0">
-                                <span>Ghi nhớ</span>
-                            </label>
-
-                            <label class="flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-200" title="Nếu bật: Tự động bấm 'Đổi tài khoản' từ Menu chính. Nếu tắt: Bạn đang ở sẵn hộp thoại nhập.">
-                                <input type="checkbox" id="chk-from-menu" checked class="rounded bg-slate-950 border-white/20 text-emerald-500 focus:ring-0">
-                                <span>Từ Menu chính</span>
-                            </label>
+                        <div class="row wrap">
+                            <label class="check" title="Lưu tài khoản và mật khẩu trong trình duyệt này"><input type="checkbox" id="chk-remember-login" checked><span>Ghi nhớ trên trình duyệt này</span></label>
+                            <label class="check" title="Bật: tự bấm Đổi tài khoản từ menu chính. Tắt: khi bạn đang ở sẵn hộp thoại nhập."><input type="checkbox" id="chk-from-menu" checked><span>Bắt đầu từ menu chính</span></label>
                         </div>
+                        <button id="btn-do-quick-login" class="btn btn-main btn-big"><span id="txt-quick-login-btn">Đăng nhập vào game</span></button>
+                    </section>
 
-                        <!-- Main 1-Click Auto Login Button -->
-                        <button id="btn-do-quick-login" class="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 hover:from-emerald-500 hover:via-teal-500 hover:to-cyan-500 active:scale-95 text-white font-cyber font-bold text-xs tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-emerald-950/50 transition">
-                            <i class="fa-solid fa-bolt text-xs"></i>
-                            <span id="txt-quick-login-btn">ĐĂNG NHẬP TỰ ĐỘNG</span>
-                        </button>
-                    </div>
-
-                    <!-- Quick dialog actions -->
-                    <div class="pt-1.5 border-t border-white/5 flex items-center justify-between text-[10px] text-slate-400">
-                        <span class="font-mono text-slate-500">Phím tắt:</span>
-                        <div class="flex items-center gap-1">
-                            <button id="btn-text-ok" class="px-2 py-0.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 font-semibold border border-emerald-500/25 active:scale-95 transition" title="Xác nhận hộp thoại hiện tại">
-                                OK (F2)
-                            </button>
-                            <button id="btn-text-clear" class="px-2 py-0.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-medium border border-rose-500/25 active:scale-95 transition" title="Xóa sạch ký tự trong ô">
-                                Xóa ô
-                            </button>
-                            <button id="btn-text-enter" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium border border-white/10 active:scale-95 transition" title="Bấm phím Enter vào game">
-                                Enter
-                            </button>
-                            <button id="btn-text-cancel" class="px-2 py-0.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 font-medium border border-white/10 active:scale-95 transition" title="Hủy bỏ hộp thoại">
-                                Hủy (F1)
-                            </button>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- NRO Mod Quick Actions & Auto Up SKH Controller -->
-                <div class="w-full max-w-[288px] sm:max-w-[340px] cyber-card p-3.5 flex flex-col gap-2.5 shadow-xl">
-                    <div class="flex items-center justify-between text-xs font-bold text-slate-200 border-b border-white/5 pb-2">
-                        <span class="flex items-center gap-2 font-cyber tracking-wide text-fuchsia-300">
-                            <span class="w-2 h-2 rounded-full bg-fuchsia-400 shadow-sm shadow-fuchsia-400"></span>
-                            AUTO UP SKH & FARM
-                        </span>
-                        <span class="text-[9px] text-cyan-300 font-mono font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/25">Auto 24/7</span>
-                    </div>
-
-                    <!-- Step 1: Chọn Map & Khu Vực -->
-                    <div class="bg-slate-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col gap-2">
-                        <!-- Chọn Map Gợi Ý & Xmap -->
-                        <div class="flex flex-col gap-1">
-                            <div class="flex items-center justify-between text-[10px] text-slate-400">
-                                <span class="font-medium text-slate-300">1. Chọn Map Up (Gợi ý map SKH)</span>
-                                <div class="flex items-center gap-2">
-                                    <button type="button" id="btn-fly-selected-map" class="text-emerald-400 hover:text-emerald-300 font-mono font-bold hover:underline" title="Bay ngay lập tức tới Map đang chọn ở danh sách dưới">
-                                        🚀 Bay Ngay
-                                    </button>
-                                    <span class="text-slate-600">|</span>
-                                    <button type="button" id="btn-open-xmap" class="text-cyan-400 hover:text-cyan-300 font-mono font-bold hover:underline" title="Mở bảng chọn Map Xmap trên màn hình game">
-                                        Menu Xmap
-                                    </button>
-                                </div>
+                    <div class="col">
+                        <section class="sec">
+                            <h2>Tài khoản đã lưu</h2>
+                            <select id="select-account-profile" aria-label="Tài khoản đã lưu"><option value="">-- Chọn tài khoản đã lưu --</option></select>
+                            <button type="button" id="btn-switch-and-farm" class="btn" title="Chuyển sang tài khoản này và áp dụng bản đồ, khu đã lưu">Chuyển sang tài khoản này</button>
+                            <div class="pair">
+                                <button type="button" id="btn-save-profile" class="btn" title="Lưu tài khoản, máy chủ, bản đồ và khu đang nhập">Lưu tài khoản đang nhập</button>
+                                <button type="button" id="btn-delete-profile" class="btn btn-bad" title="Xóa tài khoản đang chọn khỏi danh sách">Xóa khỏi danh sách</button>
                             </div>
-                            <select id="select-farm-map" class="w-full bg-slate-900 border border-white/15 rounded-xl px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-cyan-400 font-sans cursor-pointer transition">
-                                <option value="-1">📍 Giữ nguyên Map hiện tại (Không bay map)</option>
-                                <option value="xmap">🧭 Mở Menu Xmap (Tự chọn map bất kỳ trong game)</option>
-                                <optgroup label="🌍 Trái Đất (Map SKH 100 - 500 HP)">
-                                    <option value="0">Làng Aru (Map 0)</option>
-                                    <option value="1">Đồi hoa cúc (Map 1 - Quái Đậu Bay)</option>
-                                    <option value="2">Thung lũng tre (Map 2 - Quái Rùa Vàng)</option>
-                                    <option value="3">Rừng nấm (Map 3 - Quái Thỏ Trắng)</option>
-                                    <option value="4">Rừng xương (Map 4 - Quái Sói)</option>
-                                    <option value="5">Đảo Kame (Map 5)</option>
-                                    <option value="6">Đông Karjn (Map 6)</option>
-                                </optgroup>
-                                <optgroup label="🌿 Namếc (Map SKH 100 - 500 HP)">
-                                    <option value="7">Làng Mori (Map 7)</option>
-                                    <option value="8">Đồi nấm tím (Map 8)</option>
-                                    <option value="9">Thị trấn Moori (Map 9)</option>
-                                    <option value="10">Thung lũng Namếc (Map 10)</option>
-                                    <option value="11">Thung lũng Maima (Map 11 - Quái Thằn Lằn)</option>
-                                    <option value="12">Vực Maima (Map 12)</option>
-                                    <option value="13">Đảo Guru (Map 13)</option>
-                                </optgroup>
-                                <optgroup label="🪐 Xayda (Map SKH 100 - 500 HP)">
-                                    <option value="14">Làng Kakarot (Map 14)</option>
-                                    <option value="15">Đồi hoang (Map 15 - Quái Khủng Long)</option>
-                                    <option value="16">Làng Plant (Map 16)</option>
-                                    <option value="17">Rừng nguyên sinh (Map 17)</option>
-                                    <option value="18">Rừng thông Xayda (Map 18)</option>
-                                    <option value="19">Thành phố Vegeta (Map 19)</option>
-                                    <option value="20">Vách núi đen (Map 20)</option>
-                                </optgroup>
-                                <optgroup label="🗺️ Bản đồ khác (đúng ID game)">
-                                    <option value="24">Trạm tàu vũ trụ Trái Đất (Map 24)</option>
-                                    <option value="25">Trạm tàu vũ trụ Namếc (Map 25)</option>
-                                    <option value="26">Trạm tàu vũ trụ Xayda (Map 26)</option>
-                                    <option value="27">Rừng Bamboo (Map 27)</option>
-                                    <option value="28">Rừng dương xỉ (Map 28)</option>
-                                    <option value="29">Nam Kamê (Map 29)</option>
-                                    <option value="30">Đảo Bulông (Map 30)</option>
-                                    <option value="69">Vực cấm (Map 69)</option>
-                                    <option value="70">Núi Appule (Map 70)</option>
-                                    <option value="84">Siêu thị (Map 84)</option>
-                                    <option value="104">Sân sau siêu thị (Map 104)</option>
-                                </optgroup>
-                            </select>
-                        </div>
-
-                        <!-- Chọn Khu (Zone) -->
-                        <div class="flex items-center justify-between gap-2 pt-0.5">
-                            <div class="flex items-center gap-1.5 flex-1">
-                                <span class="text-[10px] text-slate-400 whitespace-nowrap">2. Khu (Zone):</span>
-                                <input type="number" id="farm-zone" min="0" max="29" value="" placeholder="Hiện tại"
-                                    class="w-16 bg-slate-900 border border-white/15 rounded-lg px-2 py-1 text-xs text-center text-white focus:outline-none focus:border-cyan-400 font-mono font-bold">
+                        </section>
+                        <section class="sec">
+                            <h3>Hộp thoại trên màn hình game</h3>
+                            <div class="row wrap">
+                                <button type="button" id="btn-open-account-dialog" class="btn" title="Mở hộp thoại Đổi tài khoản trên màn hình game">Mở ô đổi tài khoản</button>
+                                <button id="btn-text-ok" class="btn" title="Xác nhận hộp thoại (F2)">OK</button>
+                                <button id="btn-text-enter" class="btn" title="Bấm Enter trong game">Enter</button>
+                                <button id="btn-text-clear" class="btn" title="Xóa hết chữ trong ô">Xóa ô</button>
+                                <button id="btn-text-cancel" class="btn" title="Đóng hộp thoại (F1)">Hủy</button>
                             </div>
-                            <button type="button" id="btn-quick-switch-zone" class="px-3 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 text-cyan-300 font-bold text-[11px] border border-cyan-500/30 whitespace-nowrap transition shadow-sm" title="Gửi lệnh đổi sang khu này ngay">
-                                Đổi Khu
-                            </button>
-                        </div>
+                        </section>
                     </div>
+                </div>
 
-                    <!-- Step 2: Kích Hoạt Auto 1 Chạm -->
-                    <div class="flex flex-col gap-1.5">
-                        <span class="text-[10px] text-slate-400 font-semibold flex items-center gap-1">
-                            <i class="fa-solid fa-play text-[9px] text-emerald-400"></i> 3. Kích Hoạt Chế Độ Treo:
-                        </span>
-                        
-                        <!-- Main Unified 1-Click Auto Farm Button (TDLT + Tàn Sát COMBO) -->
-                        <button id="btn-auto-farm" class="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-amber-500 via-rose-500 to-fuchsia-600 hover:from-amber-400 hover:via-rose-400 hover:to-fuchsia-500 active:scale-95 text-white font-cyber font-bold text-xs tracking-wide flex items-center justify-center gap-2 shadow-lg shadow-rose-950/50 transition border border-white/20" title="Tự động 1 chạm: Bay Map + Đổi Khu + TĐLT + Tàn Sát (tự đánh liên tục kể cả khi hết đậu) + Lọc đồ SKH + Auto Nhặt + Giữ Map + Siêu Mượt GDL">
-                            <i class="fa-solid fa-fire text-amber-300 animate-bounce"></i>
-                            <span id="txt-auto-farm">COMBO TDLT + TÀN SÁT (24/7)</span>
-                        </button>
-
-                        <!-- Optional Individual Toggles -->
-                        <div class="flex items-center gap-1.5">
-                            <button id="btn-auto-tdlt" class="flex-1 py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 text-emerald-300 font-bold text-[11px] border border-emerald-500/30 transition shadow-sm" title="Chỉ bật Tự động luyện tập">
-                                <span id="txt-auto-tdlt">Chỉ TDLT</span>
-                            </button>
-                            <button id="btn-auto-ts" class="flex-1 py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 active:scale-95 text-cyan-300 font-bold text-[11px] border border-cyan-500/30 transition shadow-sm" title="Chỉ bật Tàn sát (đánh chay không dùng skill)">
-                                <span id="txt-auto-ts">Chỉ Tàn Sát</span>
-                            </button>
+                <!-- Cài đặt -->
+                <div class="view" id="view-sys">
+                    <section class="sec">
+                        <div class="sec-top">
+                            <h2>Báo tin về điện thoại</h2>
+                            <span id="badge-notify-status" class="tag">Chưa cài</span>
                         </div>
-
-                        <!-- Auto-Buy TDLT at Map 5 (Santa) -->
-                        <div class="rounded-lg bg-slate-900/70 border border-white/10 p-2 flex flex-col gap-1.5">
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="text-[10px] text-slate-300 font-semibold flex items-center gap-1.5">
-                                    <i class="fa-solid fa-cart-shopping text-[9px] text-amber-400"></i>
-                                    <span>Tự mua TDLT (Map 5 - Santa)</span>
-                                </span>
-                                <span id="tdlt-buff-label" class="text-[10px] font-mono text-slate-400">--</span>
+                        <div class="field"><label for="notify-tg-token">Mã bot Telegram</label><input type="password" id="notify-tg-token" placeholder="123456:ABC-DEF..." autocomplete="off"></div>
+                        <div class="field"><label for="notify-tg-chat">ID cuộc trò chuyện Telegram</label><input type="text" id="notify-tg-chat" placeholder="-100..." autocomplete="off"></div>
+                        <div class="field"><label for="notify-discord-webhook">Webhook Discord (không bắt buộc)</label><input type="password" id="notify-discord-webhook" placeholder="https://discord.com/api/webhooks/..." autocomplete="off"></div>
+                        <div>
+                            <label class="check"><input type="checkbox" id="chk-notify-skh" checked><span>Khi nhặt được đồ SKH mới</span></label>
+                            <label class="check"><input type="checkbox" id="chk-notify-bag" checked><span>Khi hành trang đầy</span></label>
+                            <label class="check"><input type="checkbox" id="chk-notify-disc"><span>Khi mất kết nối</span></label>
+                        </div>
+                        <div class="row">
+                            <button type="button" id="btn-save-notify" class="btn btn-main grow">Lưu cài đặt báo tin</button>
+                            <button type="button" id="btn-test-notify" class="btn">Gửi thử</button>
+                        </div>
+                    </section>
+                    <div class="col">
+                        <section class="sec">
+                            <h2>Máy chủ game</h2>
+                            <div class="row wrap">
+                                <button id="btn-restart" class="btn" title="Khởi động lại giả lập">Khởi động lại game</button>
+                                <button id="btn-open-logs" class="btn">Xem nhật ký</button>
+                                <button id="btn-open-upload" class="btn" title="Tải lên file .jar khác">Đổi bản mod</button>
                             </div>
-                            <div class="flex items-center gap-1.5">
-                                <select id="sel-auto-buy-tdlt" class="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-emerald-500/50">
-                                    <option value="auto">Tự động (khi Chỉ TDLT)</option>
-                                    <option value="on">Luôn bật (mọi chế độ)</option>
-                                    <option value="off">Tắt</option>
-                                </select>
-                                <input id="inp-tdlt-qty" type="number" min="1" max="20" value="1" title="Số lượng mỗi lần mua" class="w-12 bg-slate-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-center text-slate-200 focus:outline-none focus:border-emerald-500/50" />
-                                <button id="btn-buy-tdlt-now" type="button" class="px-2 py-1 rounded-md bg-amber-950/60 hover:bg-amber-900/60 text-amber-200 border border-amber-500/30 text-[10px] font-semibold whitespace-nowrap transition active:scale-95">
-                                    Mua ngay
-                                </button>
-                            </div>
-                            <div id="tdlt-buy-status" class="text-[9px] text-slate-400 truncate hidden"></div>
-                        </div>
-
-                        <!-- Daily Auto-Claim Free Charm at Bà Hạt Mít (Map 42/43/44) -->
-                        <div class="rounded-lg bg-slate-900/70 border border-white/10 p-2 flex flex-col gap-1.5">
-                            <div class="flex items-center justify-between gap-2">
-                                <label class="text-[10px] text-slate-300 font-semibold flex items-center gap-1.5 cursor-pointer min-w-0">
-                                    <input id="chk-auto-free-charm" type="checkbox" checked class="rounded bg-slate-950 border-white/20 text-emerald-500 focus:ring-0" />
-                                    <i class="fa-solid fa-wand-magic-sparkles text-[9px] text-cyan-400 shrink-0"></i>
-                                    <span class="truncate">Bùa miễn phí (42/43/44)</span>
-                                </label>
-                                <span id="free-charm-badge" class="text-[10px] font-mono text-slate-400 whitespace-nowrap">Chờ nhận</span>
-                            </div>
-                            <div class="flex items-center gap-1.5">
-                                <input id="inp-free-charm-kw" type="text" maxlength="240" placeholder="Từ khóa menu (tùy chọn)" title="Ví dụ: thưởng bùa 1h ngẫu nhiên, nhận bùa miễn phí" class="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-[10px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50" />
-                                <button id="btn-claim-free-charm-now" type="button" class="px-2 py-1 rounded-md bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-200 border border-cyan-500/30 text-[10px] font-semibold whitespace-nowrap transition active:scale-95">
-                                    Nhận ngay
-                                </button>
-                            </div>
-                            <div id="free-charm-status" class="text-[9px] text-slate-400 leading-snug break-words hidden"></div>
-                        </div>
-
-                        <!-- Stop Auto Button -->
-                        <button id="btn-stop-all-auto" class="w-full py-1.5 px-2 rounded-xl bg-slate-900 hover:bg-rose-950/40 hover:text-rose-300 hover:border-rose-500/40 text-slate-400 text-[11px] font-bold border border-white/10 active:scale-95 transition flex items-center justify-center gap-1.5" title="Dừng toàn bộ tự động và bật lại hình ảnh bình thường">
-                            <i class="fa-solid fa-stop text-[10px]"></i>
-                            <span>Dừng Auto & Khôi Phục Đồ Họa</span>
-                        </button>
-                    </div>
-
-                    <!-- Step 3: Các Phím Tiện Ích Mod & Lọc Đồ -->
-                    <div class="flex flex-col gap-1 border-t border-white/5 pt-1.5">
-                        <span class="text-[10px] text-slate-400 font-semibold flex items-center gap-1">
-                            <i class="fa-solid fa-sliders text-[9px] text-cyan-400"></i> Phím Tắt Tiện Ích Mod:
-                        </span>
-                        <div class="flex flex-wrap gap-1">
-                            <button class="mod-chip text-amber-300 border-amber-500/25 bg-amber-950/30" data-cmd="cd" title="Mở menu cài đặt Lọc Đồ: Chọn danh sách giữ đồ SKH, tự bán đồ rác">
-                                Cài Lọc Đồ (cd)
-                            </button>
-                            <button class="mod-chip text-emerald-300 border-emerald-500/25 bg-emerald-950/30" data-cmd="locdo" title="Bật/Tắt chế độ tự lọc đồ trong game">
-                                Lọc Đồ (locdo)
-                            </button>
-                            <button class="mod-chip" data-cmd="anhat" title="Bật/Tắt tự động nhặt item">
-                                Auto Nhặt
-                            </button>
-                            <button class="mod-chip" data-cmd="gb" title="Bật/Tắt Goback (tự quay lại map khi chết)">
-                                Giữ Map (gb)
-                            </button>
-                            <button class="mod-chip" data-cmd="s20" title="Chạy nhanh gấp 5 lần">
-                                Chạy x5 (s20)
-                            </button>
-                            <button class="mod-chip" data-cmd="kvt" title="Khóa vị trí không bị quái đẩy">
-                                Khóa Vị Trí
-                            </button>
-                            <button class="mod-chip" data-cmd="nb" title="Tự đổi khu khi Boss xuất hiện">
-                                Né Boss (nb)
-                            </button>
-                            <button class="mod-chip" data-cmd="cflag" title="Bật cờ chống PK đồ sát">
-                                Cờ PK
-                            </button>
-                            <button class="mod-chip" data-cmd="xdh" title="Bật/Tắt xóa đồ họa giảm lag">
-                                Đồ Họa (xdh)
-                            </button>
-                            <button class="mod-chip" data-cmd="annguoi" title="Ẩn toàn bộ người chơi khác">
-                                Ẩn Người
-                            </button>
-                            <button class="mod-chip" data-cmd="alogin" title="Tự động kết nối lại khi mất sóng / bảo trì">
-                                Auto Kết Nối
-                            </button>
-                            <button class="mod-chip" data-cmd="cs" title="Sử dụng Capsule">
-                                Capsule
-                            </button>
-                        </div>
-                    </div>
-
-                    <!-- Custom Chat / Command Input -->
-                    <div class="flex items-center gap-1.5 border-t border-white/5 pt-1.5">
-                        <input type="text" id="input-cmd" placeholder="Lệnh khác (vd: k5, s30, xmap)..." class="flex-1 bg-slate-950 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono transition">
-                        <button id="btn-send-cmd" class="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 active:scale-95 text-cyan-300 font-bold text-xs rounded-xl flex items-center justify-center border border-cyan-500/30 transition shadow-sm">
-                            Gửi
-                        </button>
-                    </div>
-                </div>
-
-            </div>
-
-            <!-- MIDDLE: Inventory & Storage Chest Panel (Right Next to Game Screen) -->
-            <section id="panel-inventory" class="w-full max-w-[340px] lg:w-[296px] xl:w-[340px] shrink-0 cyber-card p-3.5 flex flex-col gap-2.5 shadow-xl" aria-label="Hành trang và rương đồ">
-                <div class="flex items-center justify-between gap-2 border-b border-white/5 pb-2">
-                    <span class="flex items-center gap-1.5 text-xs font-cyber font-bold text-slate-200 tracking-wide">
-                        <i class="fa-solid fa-box-archive text-cyan-400 text-[11px]"></i>
-                        <span>KHO ĐỒ</span>
-                    </span>
-                    <span id="inv-status-pill" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap">
-                        Chờ game
-                    </span>
-                </div>
-
-                <!-- Tab Switcher: Hành trang / Rương đồ / Danh sách rác -->
-                <div class="grid grid-cols-3 gap-1 bg-slate-950/80 p-1 rounded-xl border border-white/10" role="tablist" aria-label="Chọn kho đồ">
-                    <button type="button" id="tab-inv-bag" role="tab" aria-selected="true"
-                        class="flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95">
-                        <span>Túi</span>
-                        <span id="badge-inv-bag" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-300 border border-white/10 shrink-0">--</span>
-                    </button>
-                    <button type="button" id="tab-inv-box" role="tab" aria-selected="false"
-                        class="flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95">
-                        <span>Rương</span>
-                        <span id="badge-inv-box" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0">--</span>
-                    </button>
-                    <button type="button" id="tab-inv-trash" role="tab" aria-selected="false"
-                        class="flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-rose-200 border border-transparent whitespace-nowrap transition active:scale-95">
-                        <span>Rác</span>
-                        <span id="badge-inv-trash" class="px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0">0</span>
-                    </button>
-                </div>
-
-                <!-- Capacity Bar & Fullness Alert -->
-                <div class="bg-slate-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col gap-1.5">
-                    <div class="flex items-center justify-between text-[10px] font-mono">
-                        <span id="inv-cap-label" class="text-slate-300 font-semibold">Đã dùng: -- / -- ô</span>
-                        <span id="inv-cap-free" class="text-slate-400">Trống: -- ô</span>
-                    </div>
-                    <div class="w-full h-2 rounded-full bg-slate-900 border border-white/5 overflow-hidden">
-                        <div id="inv-progress-bar" class="h-full rounded-full bg-emerald-500 transition-all duration-300" style="width: 0%;"></div>
-                    </div>
-                    <div id="inv-alert-banner" class="hidden flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border">
-                        <i class="fa-solid fa-triangle-exclamation text-[10px] shrink-0"></i>
-                        <span id="inv-alert-text"></span>
-                    </div>
-                    <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-                        <label class="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer select-none hover:text-white" title="Tự động dọn rác mỗi 30 phút hoặc khi hành trang còn <= 1 ô trống (không bán/vứt SKH, đồ SPL, đậu, ngọc)">
-                            <input type="checkbox" id="inv-auto-clean" checked class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
-                            <span>Tự dọn rác giữ chỗ SKH</span>
-                        </label>
-                        <button type="button" id="btn-clean-bag" class="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-rose-950/70 text-rose-300 border border-rose-500/30 text-[10px] font-bold whitespace-nowrap transition active:scale-95 flex items-center gap-1" title="Về làng bán ngay các món đồ rác thường (type 0..4, không phải SKH/đồ nâng cấp/đồ khóa)">
-                            <i class="fa-solid fa-trash-can text-[9px]"></i>
-                            <span>Dọn rác</span>
-                        </button>
-                    </div>
-                    <div id="inv-clean-status" class="hidden text-[9px] font-mono text-slate-400 leading-snug"></div>
-                </div>
-
-                <!-- Search & Filter Controls -->
-                <div class="flex flex-col gap-1.5">
-                    <div class="flex items-center gap-1.5">
-                        <div class="relative flex-1 min-w-0">
-                            <i class="fa-solid fa-magnifying-glass text-[9px] text-slate-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"></i>
-                            <input type="text" id="inv-search" placeholder="Tìm tên vật phẩm..." autocomplete="off"
-                                class="w-full bg-slate-950 border border-white/10 rounded-lg pl-6 pr-2 py-1 text-[11px] text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono">
-                        </div>
-                        <button type="button" id="inv-filter-all" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95">
-                            Tất cả
-                        </button>
-                        <button type="button" id="inv-filter-skh" class="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-amber-300 whitespace-nowrap transition active:scale-95">
-                            SKH
-                        </button>
-                    </div>
-                    <div class="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
-                        <label class="flex items-center gap-1.5 cursor-pointer select-none hover:text-slate-200">
-                            <input type="checkbox" id="inv-show-empty" class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
-                            <span>Hiện ô trống</span>
-                        </label>
-                        <span id="inv-skh-summary" class="font-mono text-amber-300/90">SKH: 0</span>
-                    </div>
-                </div>
-
-                <!-- Item List -->
-                <div id="inv-item-list" class="bg-slate-950/80 border border-white/10 rounded-xl p-2 max-h-[420px] min-h-[220px] overflow-y-auto flex flex-col gap-1 text-[11px] font-mono">
-                    <span class="text-slate-500 p-1">Chưa kết nối GameBridge.</span>
-                </div>
-
-                <!-- Footer -->
-                <div class="flex items-center justify-between text-[10px] font-mono text-slate-500 pt-1 border-t border-white/5">
-                    <span id="inv-footer-count">0 vật phẩm</span>
-                    <span id="inv-footer-gold">Vàng: --</span>
-                </div>
-            </section>
-
-            <!-- RIGHT COLUMN: Ergonomic J2ME Keypad + Live Telemetry & SKH Tracker -->
-            <div class="w-full max-w-[340px] lg:w-[288px] xl:w-[310px] shrink-0 flex flex-col gap-3">
-                <div class="w-full cyber-card p-3.5 flex flex-col gap-3 shadow-lg">
-                <div class="flex items-center justify-between border-b border-white/5 pb-2">
-                    <span class="text-xs font-cyber font-bold text-slate-200 flex items-center gap-1.5 tracking-wide">
-                        <i class="fa-solid fa-gamepad text-cyan-400"></i> BÀN PHÍM GAME
-                    </span>
-                    <span class="text-[9px] text-cyan-400 font-mono px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/20 font-bold">240x360 RGB</span>
-                </div>
-
-                <!-- Soft Keys (F1, F2) -->
-                <div class="grid grid-cols-2 gap-2">
-                    <button class="key-btn py-2 text-xs text-cyan-300 border-cyan-500/20" data-key="f1" title="Phím Chọn Trái (Hủy / Menu)">
-                        Trái (F1)
-                    </button>
-                    <button class="key-btn py-2 text-xs text-cyan-300 border-cyan-500/20" data-key="f2" title="Phím Chọn Phải (OK / Đóng)">
-                        Phải (F2)
-                    </button>
-                </div>
-
-                <!-- D-Pad (Up, Down, Left, Right, OK) -->
-                <div class="grid grid-cols-3 gap-2 w-44 mx-auto my-1">
-                    <div></div>
-                    <button class="dpad-btn h-11" data-key="up" title="Lên">
-                        ↑
-                    </button>
-                    <div></div>
-
-                    <button class="dpad-btn h-11" data-key="left" title="Trái">
-                        ←
-                    </button>
-                    <button class="key-btn h-11 bg-gradient-to-r from-cyan-500 to-blue-600 text-slate-950 font-black text-xs shadow-lg shadow-cyan-500/30 border-cyan-300" data-key="ok" title="OK / Enter">
-                        OK
-                    </button>
-                    <button class="dpad-btn h-11" data-key="right" title="Phải">
-                        →
-                    </button>
-
-                    <div></div>
-                    <button class="dpad-btn h-11" data-key="down" title="Xuống">
-                        ↓
-                    </button>
-                    <div></div>
-                </div>
-
-                <!-- Numpad 12-keys (0-9, *, #) -->
-                <div class="grid grid-cols-3 gap-1.5 pt-1 border-t border-white/5 font-mono">
-                    <button class="key-btn h-9 text-xs" data-key="1">1</button>
-                    <button class="key-btn h-9 text-xs" data-key="2">2</button>
-                    <button class="key-btn h-9 text-xs" data-key="3">3</button>
-
-                    <button class="key-btn h-9 text-xs" data-key="4">4</button>
-                    <button class="key-btn h-9 text-xs text-cyan-300 font-bold border-cyan-500/30" data-key="5">5</button>
-                    <button class="key-btn h-9 text-xs" data-key="6">6</button>
-
-                    <button class="key-btn h-9 text-xs" data-key="7">7</button>
-                    <button class="key-btn h-9 text-xs" data-key="8">8</button>
-                    <button class="key-btn h-9 text-xs" data-key="9">9</button>
-
-                    <button class="key-btn h-9 text-xs text-slate-400" data-key="star">*</button>
-                    <button class="key-btn h-9 text-xs" data-key="0">0</button>
-                    <button class="key-btn h-9 text-xs text-slate-400" data-key="hash">#</button>
-                </div>
-
-                <!-- Keypad footer -->
-                <div class="flex items-center justify-between text-[10px] text-slate-500 px-1 pt-1 font-mono">
-                    <span>Touch Screen: ON</span>
-                    <button class="hover:text-rose-400 transition font-bold" data-key="backspace" title="Xóa ký tự">
-                        Xóa
-                    </button>
-                </div>
-                </div>
-
-                <!-- Live Character Telemetry & SKH Equipment Tracker -->
-                <div class="w-full cyber-card p-3.5 flex flex-col gap-2.5 shadow-xl">
-                    <div class="flex items-center justify-between border-b border-white/5 pb-2">
-                        <span class="flex items-center gap-1.5 text-xs font-cyber font-bold text-slate-200 tracking-wide">
-                            <span id="telemetry-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
-                            THÔNG SỐ NHÂN VẬT
-                        </span>
-                        <span id="badge-watchdog" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10">
-                            Watchdog: Chờ
-                        </span>
-                    </div>
-
-                    <!-- Character Location & Name -->
-                    <div class="bg-slate-950/80 border border-white/10 rounded-xl p-2.5 flex flex-col gap-1.5 text-[11px]">
-                        <div class="flex items-center justify-between">
-                            <span class="text-slate-400">Nhân vật:</span>
-                            <span id="stat-char-name" class="font-bold text-emerald-400 font-mono">Chưa vào game</span>
-                        </div>
-                        <div class="flex items-center justify-between">
-                            <span class="text-slate-400">Vị trí:</span>
-                            <span id="stat-location" class="font-semibold text-cyan-300 font-mono">--</span>
-                        </div>
-                        <div class="grid grid-cols-2 gap-1.5 pt-1 border-t border-white/5 font-mono text-[10px]">
-                            <div class="bg-slate-900/90 rounded-lg px-2 py-1 border border-white/5">
-                                <div class="text-slate-500">Sức mạnh</div>
-                                <div id="stat-power" class="text-amber-300 font-bold truncate">--</div>
-                            </div>
-                            <div class="bg-slate-900/90 rounded-lg px-2 py-1 border border-white/5">
-                                <div class="text-slate-500">Tiềm năng</div>
-                                <div id="stat-potential" class="text-cyan-300 font-bold truncate">--</div>
-                            </div>
-                            <div class="bg-slate-900/90 rounded-lg px-2 py-1 border border-white/5">
-                                <div class="text-slate-500">HP / KI</div>
-                                <div id="stat-hp-mp" class="text-rose-300 font-bold truncate">--</div>
-                            </div>
-                            <div class="bg-slate-900/90 rounded-lg px-2 py-1 border border-white/5 cursor-pointer hover:border-cyan-500/40 transition" id="card-stat-bag" title="Bấm để xem chi tiết hành trang">
-                                <div class="text-slate-500">Hành trang</div>
-                                <div id="stat-bag" class="text-slate-200 font-bold truncate">--</div>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- SKH Equipment List -->
-                    <div class="flex flex-col gap-1">
-                        <div class="flex items-center justify-between text-[10px]">
-                            <span class="text-slate-300 font-bold font-cyber flex items-center gap-1">
-                                <i class="fa-solid fa-gem text-amber-400 text-[10px]"></i> Đồ Set Kích Hoạt (SKH):
-                            </span>
-                            <span id="stat-skh-count" class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-mono font-bold">0 món</span>
-                        </div>
-                        <div id="stat-skh-list" class="bg-slate-950/80 border border-white/10 rounded-xl p-2.5 max-h-28 overflow-y-auto text-[11px] font-mono text-slate-400 flex flex-col gap-1">
-                            <span>Chưa phát hiện đồ SKH trong hành trang.</span>
-                        </div>
-                    </div>
-
-                    <!-- Character Skills & Hotbar Telemetry -->
-                    <div class="flex flex-col gap-1 pt-1 border-t border-white/5">
-                        <div class="flex items-center justify-between text-[10px]">
-                            <span class="text-slate-300 font-bold font-cyber flex items-center gap-1">
-                                <i class="fa-solid fa-wand-magic-sparkles text-cyan-400 text-[10px]"></i> Bộ Chiêu Thức (Skills):
-                            </span>
-                            <span id="stat-skill-count" class="px-2 py-0.5 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-mono font-bold">0 chiêu</span>
-                        </div>
-                        <div id="stat-skill-list" class="bg-slate-950/80 border border-white/10 rounded-xl p-2 max-h-32 overflow-y-auto text-[11px] font-mono text-slate-400 flex flex-col gap-1">
-                            <span>Chưa vào game.</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Telegram / Discord SKH Alert Configuration (Hạng mục 4) -->
-                <div class="w-full cyber-card p-3.5 flex flex-col gap-2.5 shadow-xl">
-                    <div class="flex items-center justify-between border-b border-white/5 pb-2">
-                        <span class="flex items-center gap-1.5 text-xs font-cyber font-bold text-slate-200 tracking-wide">
-                            <span class="text-amber-400">🔔</span>
-                            THÔNG BÁO SKH
-                        </span>
-                        <span id="badge-notify-status" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10">
-                            Chưa cài
-                        </span>
-                    </div>
-
-                    <div class="flex flex-col gap-2 text-[11px]">
-                        <div class="grid grid-cols-2 gap-1.5">
-                            <div class="flex flex-col gap-0.5">
-                                <span class="text-[10px] text-slate-400">Telegram Bot Token</span>
-                                <input type="password" id="notify-tg-token" placeholder="123456:ABC-DEF..." autocomplete="off"
-                                    class="w-full bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-[11px] text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono">
-                            </div>
-                            <div class="flex flex-col gap-0.5">
-                                <span class="text-[10px] text-slate-400">Telegram Chat ID</span>
-                                <input type="text" id="notify-tg-chat" placeholder="-100... hoặc ID" autocomplete="off"
-                                    class="w-full bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-[11px] text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono">
-                            </div>
-                        </div>
-
-                        <div class="flex flex-col gap-0.5">
-                            <span class="text-[10px] text-slate-400">Discord Webhook URL (Tùy chọn)</span>
-                            <input type="password" id="notify-discord-webhook" placeholder="https://discord.com/api/webhooks/..." autocomplete="off"
-                                class="w-full bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-[11px] text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono">
-                        </div>
-
-                        <div class="flex flex-wrap items-center justify-between gap-1 pt-0.5 text-[10px] text-slate-300">
-                            <label class="flex items-center gap-1 cursor-pointer select-none">
-                                <input type="checkbox" id="chk-notify-skh" checked class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
-                                <span>Báo đồ SKH mới</span>
-                            </label>
-                            <label class="flex items-center gap-1 cursor-pointer select-none">
-                                <input type="checkbox" id="chk-notify-bag" checked class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
-                                <span>Báo đầy rương</span>
-                            </label>
-                            <label class="flex items-center gap-1 cursor-pointer select-none">
-                                <input type="checkbox" id="chk-notify-disc" class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
-                                <span>Báo mất kết nối</span>
-                            </label>
-                        </div>
-
-                        <div class="flex items-center gap-1.5 pt-1">
-                            <button type="button" id="btn-save-notify" class="flex-1 py-1.5 px-2 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 active:scale-95 text-white font-bold text-xs transition shadow-md shadow-cyan-950/60">
-                                Lưu Cấu Hình
-                            </button>
-                            <button type="button" id="btn-test-notify" class="py-1.5 px-3 rounded-xl bg-emerald-600/25 hover:bg-emerald-600/40 active:scale-95 text-emerald-300 border border-emerald-500/35 font-bold text-xs transition">
-                                Gửi Thử
-                            </button>
-                        </div>
+                        </section>
+                        <section class="sec">
+                            <h2>Bảo mật</h2>
+                            <p class="hint">Mật khẩu này dùng để mở trang điều khiển, không phải mật khẩu game.</p>
+                            <div><button id="btn-open-change-auth" class="btn">Đổi mật khẩu quản trị</button></div>
+                        </section>
                     </div>
                 </div>
             </div>
-
         </div>
-
     </main>
 
-    <!-- Modal: Upload ROM -->
-    <div id="modal-upload" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3">
-        <div class="cyber-card max-w-sm w-full p-5 flex flex-col gap-3.5 shadow-2xl border-cyan-500/30">
-            <div class="flex items-center justify-between border-b border-white/10 pb-2">
-                <span class="font-cyber font-bold text-sm text-cyan-300 flex items-center gap-1.5">
-                    <i class="fa-solid fa-file-arrow-up text-cyan-400"></i> ĐỔI BẢN MOD (.JAR)
-                </span>
-                <button id="btn-close-upload" class="text-slate-400 hover:text-white text-xs font-mono px-2 py-0.5 rounded bg-white/5 transition">
-                    Đóng
-                </button>
-            </div>
-            
-            <p class="text-xs text-slate-400 leading-relaxed">
-                Tải lên file mod Java (.jar) riêng của bạn. Hệ thống sẽ tự động thay thế và khởi động lại game tức thì.
-            </p>
-
-            <form id="form-upload" class="flex flex-col gap-3">
-                <div class="border-2 border-dashed border-cyan-500/30 hover:border-cyan-400/60 rounded-xl p-4 text-center cursor-pointer transition bg-slate-950/60" id="drop-zone">
-                    <p class="text-xs text-slate-300 font-medium font-mono" id="file-label">Chọn hoặc kéo thả file .jar vào đây</p>
+    <div id="modal-upload" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="title-upload">
+        <div class="dialog">
+            <div class="sec-top"><h2 id="title-upload">Đổi bản mod</h2><button id="btn-close-upload" class="link">Đóng</button></div>
+            <p class="hint">Chọn file .jar của bạn. File mới sẽ thay bản đang chạy và game tự khởi động lại.</p>
+            <form id="form-upload">
+                <div class="drop" id="drop-zone">
+                    <p id="file-label">Chọn hoặc kéo thả file .jar vào đây</p>
                     <input type="file" id="file-input" name="file" accept=".jar" class="hidden">
                 </div>
-
-                <div id="upload-error" class="hidden text-[11px] text-rose-400 bg-rose-500/10 p-2 rounded-xl border border-rose-500/20"></div>
-
-                <div class="flex items-center justify-end gap-2 pt-1">
-                    <button type="button" id="btn-cancel-upload" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-xs text-slate-300 font-bold border border-white/10 transition active:scale-95">
-                        Hủy
-                    </button>
-                    <button type="submit" id="btn-submit-upload" class="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-xs text-white font-cyber font-bold tracking-wide transition active:scale-95 shadow-md shadow-cyan-950/60">
-                        Nạp Mod
-                    </button>
+                <div id="upload-error" class="error hidden" role="alert"></div>
+                <div class="dialog-end">
+                    <button type="button" id="btn-cancel-upload" class="btn">Hủy</button>
+                    <button type="submit" id="btn-submit-upload" class="btn btn-main">Nạp mod</button>
                 </div>
             </form>
         </div>
     </div>
 
-    <!-- Modal: Console Logs -->
-    <div id="modal-logs" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3">
-        <div class="cyber-card max-w-lg w-full p-5 flex flex-col gap-3 shadow-2xl h-[70vh] border-fuchsia-500/30">
-            <div class="flex items-center justify-between border-b border-white/10 pb-2">
-                <span class="font-cyber font-bold text-sm text-fuchsia-300 flex items-center gap-1.5">
-                    <i class="fa-solid fa-terminal text-fuchsia-400"></i> NHẬT KÝ CONSOLE GAME 24/7
-                </span>
-                <button id="btn-close-logs" class="text-slate-400 hover:text-white text-xs font-mono px-2 py-0.5 rounded bg-white/5 transition">
-                    Đóng
-                </button>
-            </div>
-
-            <div id="logs-content" class="flex-1 bg-slate-950/90 rounded-xl p-3 font-mono text-[11px] text-slate-300 overflow-y-auto whitespace-pre-wrap leading-relaxed border border-white/5">
-                Đang tải logs...
-            </div>
-
-            <div class="flex items-center justify-between pt-1">
-                <button id="btn-reload-logs" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-xs text-slate-300 font-bold border border-white/10 hover:border-cyan-500/30 transition active:scale-95">
-                    Làm mới
-                </button>
-                <button id="btn-close-logs-2" class="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-xs text-white font-cyber font-bold tracking-wide transition active:scale-95 shadow-md shadow-cyan-950/60">
-                    Đóng
-                </button>
+    <div id="modal-logs" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="title-logs">
+        <div class="dialog dialog-wide">
+            <h2 id="title-logs">Nhật ký game</h2>
+            <div id="logs-content" class="logs">Đang tải nhật ký...</div>
+            <div class="dialog-end">
+                <button id="btn-reload-logs" class="btn">Tải lại</button>
+                <button id="btn-close-logs" class="btn">Đóng</button>
             </div>
         </div>
     </div>
 
-    <!-- Modal: Quản Trị Bảo Mật (Tài khoản & Mật khẩu & IP Blacklist) -->
-    <div id="modal-change-auth" class="hidden fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3">
-        <div class="cyber-card max-w-sm w-full p-5 flex flex-col gap-4 shadow-2xl border-cyan-500/30">
-            <div class="flex items-center justify-between border-b border-white/10 pb-2.5">
-                <div class="flex items-center gap-2">
-                    <div class="w-8 h-8 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400">
-                        <i class="fa-solid fa-shield-halved text-sm"></i>
-                    </div>
-                    <span class="font-cyber font-bold text-sm text-slate-100">BẢO MẬT MÁY CHỦ</span>
-                </div>
-                <button id="btn-close-change-auth" class="text-slate-400 hover:text-white text-xs font-mono px-2 py-0.5 rounded bg-white/5 transition">
-                    Đóng
-                </button>
-            </div>
-
-            <p class="text-xs text-slate-400 leading-relaxed">
-                Đổi tài khoản và mật khẩu đăng nhập cổng bảo vệ web. Người không có thông tin sẽ không thể thấy hay điều khiển game.
-            </p>
-
-            <form id="form-change-auth" class="flex flex-col gap-2.5">
-                <div class="grid grid-cols-2 gap-2">
-                    <div class="flex flex-col gap-1">
-                        <label class="text-[11px] font-medium text-slate-300">Tài khoản cũ</label>
-                        <input type="text" id="input-old-user" required placeholder="admin" class="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono">
-                    </div>
-                    <div class="flex flex-col gap-1">
-                        <label class="text-[11px] font-medium text-slate-300">Mật khẩu cũ</label>
-                        <input type="password" id="input-old-pass" required placeholder="••••" class="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono">
-                    </div>
-                </div>
-
-                <div class="flex flex-col gap-1 pt-1 border-t border-white/5">
-                    <label class="text-[11px] font-medium text-slate-300">Tài khoản quản trị mới</label>
-                    <input type="text" id="input-new-user" required placeholder="Nhập tài khoản mới..." class="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 font-mono">
-                </div>
-
-                <div class="flex flex-col gap-1">
-                    <label class="text-[11px] font-medium text-slate-300">Mật khẩu mới (&ge; 4 ký tự)</label>
-                    <input type="password" id="input-new-pass" required placeholder="Nhập mật khẩu mới..." class="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-fuchsia-400 font-mono">
-                </div>
-
-                <div class="flex flex-col gap-1">
-                    <label class="text-[11px] font-medium text-slate-300">Xác nhận mật khẩu mới</label>
-                    <input type="password" id="input-confirm-pass" required placeholder="Nhập lại mật khẩu mới..." class="bg-slate-950 border border-white/10 rounded-xl px-2.5 py-1.5 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-fuchsia-400 font-mono">
-                </div>
-
-                <div id="auth-change-error" class="hidden text-[11px] text-rose-400 bg-rose-500/10 p-2 rounded-xl border border-rose-500/20"></div>
-
-                <div class="flex items-center justify-end gap-2 pt-2 border-t border-white/5">
-                    <button type="button" id="btn-cancel-change-auth" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-xs text-slate-300 font-bold border border-white/10 transition active:scale-95">
-                        Hủy
-                    </button>
-                    <button type="submit" id="btn-submit-change-auth" class="px-4 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 active:scale-95 text-xs text-white font-cyber font-bold tracking-wide transition shadow-md shadow-cyan-950/60">
-                        Lưu Cấu Hình
-                    </button>
+    <div id="modal-change-auth" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="title-auth">
+        <div class="dialog">
+            <h2 id="title-auth">Đổi mật khẩu quản trị</h2>
+            <form id="form-change-auth">
+                <div class="field"><label for="input-old-user">Tài khoản hiện tại</label><input type="text" id="input-old-user" required autocomplete="username"></div>
+                <div class="field"><label for="input-old-pass">Mật khẩu hiện tại</label><input type="password" id="input-old-pass" required autocomplete="current-password"></div>
+                <div class="field"><label for="input-new-user">Tài khoản mới</label><input type="text" id="input-new-user" required autocomplete="off"></div>
+                <div class="field"><label for="input-new-pass">Mật khẩu mới (ít nhất 4 ký tự)</label><input type="password" id="input-new-pass" required autocomplete="new-password"></div>
+                <div class="field"><label for="input-confirm-pass">Nhập lại mật khẩu mới</label><input type="password" id="input-confirm-pass" required autocomplete="new-password"></div>
+                <div id="auth-change-error" class="error hidden" role="alert"></div>
+                <div class="dialog-end">
+                    <button type="button" id="btn-cancel-change-auth" class="btn">Hủy</button>
+                    <button type="submit" id="btn-submit-change-auth" class="btn btn-main">Đổi mật khẩu</button>
                 </div>
             </form>
-
         </div>
     </div>
 
@@ -1181,6 +571,28 @@
             const serverAlert = document.getElementById('server-alert');
             const serverAlertText = document.getElementById('server-alert-text');
 
+            // Chuyển mục. Màn hình rộng luôn hiện máy bấm nên 'play' chỉ có nghĩa trên điện thoại.
+            const wideLayout = window.matchMedia('(min-width: 861px)');
+            const viewNames = ['play', 'farm', 'inv', 'acc', 'sys'];
+            function showView(name) {
+                let view = viewNames.includes(name) ? name : 'play';
+                if (view === 'play' && wideLayout.matches) view = 'farm';
+                document.body.dataset.view = view;
+                document.querySelectorAll('.view').forEach(el => el.classList.toggle('is-open', el.id === `view-${view}`));
+                document.querySelectorAll('[data-go]').forEach(btn => btn.setAttribute('aria-current', String(btn.dataset.go === view)));
+            }
+            document.querySelectorAll('[data-go]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    showView(btn.dataset.go);
+                    if (!wideLayout.matches) window.scrollTo(0, 0);
+                    try { localStorage.setItem('nro_view', btn.dataset.go); } catch (e) {}
+                });
+            });
+            wideLayout.addEventListener('change', () => showView(document.body.dataset.view));
+            let savedView = 'play';
+            try { savedView = localStorage.getItem('nro_view') || 'play'; } catch (e) {}
+            showView(savedView);
+
             const activePointerKeys = new Map();
             const activeKeyboardKeys = new Map();
             let holdHeartbeatTimer = null;
@@ -1188,12 +600,7 @@
             function updateStreamHud(text, tone = 'cyan') {
                 if (!streamHud) return;
                 streamHud.textContent = text;
-                const toneCls =
-                    tone === 'emerald' ? 'border-emerald-500/40 text-emerald-300' :
-                    tone === 'amber' ? 'border-amber-500/40 text-amber-300' :
-                    tone === 'slate' ? 'border-white/15 text-slate-400' :
-                    'border-cyan-500/30 text-cyan-300';
-                streamHud.className = `absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-slate-950/75 border text-[9px] font-mono font-bold pointer-events-none backdrop-blur-sm ${toneCls}`;
+                streamHud.className = `hud ${tone === 'emerald' ? 't-ok' : tone === 'amber' ? 't-warn' : tone === 'slate' ? 't-mute' : ''}`;
             }
 
             async function renderBlobToCanvas(blob) {
@@ -1232,17 +639,13 @@
                     state.activeToast = null;
                 }
                 const toast = document.createElement('div');
-                toast.className = `fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-xl text-xs font-semibold shadow-2xl backdrop-blur-md bg-slate-900/95 border transition-all duration-300 pointer-events-none flex items-center gap-2 max-w-[92vw] text-center ${
-                    color === 'emerald' ? 'border-emerald-500/40 text-emerald-300 shadow-emerald-950/60' :
-                    color === 'rose' ? 'border-rose-500/40 text-rose-300 shadow-rose-950/60' :
-                    color === 'amber' ? 'border-amber-500/40 text-amber-300 shadow-amber-950/60' :
-                    'border-indigo-500/40 text-indigo-300 shadow-indigo-950/60'
-                }`;
+                toast.className = `toast ${color === 'emerald' ? 't-ok' : color === 'rose' ? 't-bad' : color === 'amber' ? 't-warn' : ''}`;
+                toast.setAttribute('role', 'status');
                 toast.textContent = String(message || '');
                 document.body.appendChild(toast);
                 state.activeToast = toast;
                 state.activeToastTimer = setTimeout(() => {
-                    toast.classList.add('opacity-0', 'translate-y-2');
+                    toast.classList.add('is-off');
                     state.activeToastRemoveTimer = setTimeout(() => {
                         if (state.activeToast === toast) state.activeToast = null;
                         toast.remove();
@@ -1508,7 +911,7 @@
                         state.pendingWsBlob = null;
                         try {
                             await renderBlobToCanvas(blob);
-                            if (screenOverlay) screenOverlay.classList.add('opacity-0', 'pointer-events-none');
+                            if (screenOverlay) screenOverlay.classList.add('is-off');
                             state.failCount = 0;
                             state.wsFrameCount++;
                         } catch (err) {}
@@ -1725,7 +1128,7 @@
                         return;
                     }
 
-                    if (screenOverlay) screenOverlay.classList.add('opacity-0', 'pointer-events-none');
+                    if (screenOverlay) screenOverlay.classList.add('is-off');
                     if (state.wsFallbackOnly && state.fpsInterval > 0) {
                         updateStreamHud('HTTP • Fallback', 'amber');
                     }
@@ -1737,7 +1140,7 @@
                     } else if (!state.redirecting) {
                         state.failCount++;
                         if (state.failCount >= 3 && screenOverlay && overlayText) {
-                            screenOverlay.classList.remove('opacity-0', 'pointer-events-none');
+                            screenOverlay.classList.remove('is-off');
                             overlayText.textContent = "Không tải được màn hình game (đang tự kết nối lại...). Hãy thử Làm mới hoặc Khởi động lại game.";
                         }
                     }
@@ -1784,7 +1187,7 @@
             function setPlaceholderText(container, text) {
                 if (!container) return;
                 const span = document.createElement('span');
-                span.className = 'text-slate-500';
+                span.className = 't-mute';
                 span.textContent = text;
                 container.replaceChildren(span);
             }
@@ -1794,17 +1197,17 @@
                 if (!el) return;
                 if (!synced || total <= 0) {
                     el.textContent = '--';
-                    el.className = 'px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10';
+                    el.className = 'tag';
                     return;
                 }
                 const free = Math.max(0, total - used);
                 el.textContent = `${used}/${total}`;
                 if (free === 0) {
-                    el.className = 'px-1.5 py-0.2 rounded bg-rose-950 text-[9px] font-mono font-bold text-rose-300 border border-rose-500/50';
+                    el.className = 'tag t-bad';
                 } else if (free <= 3) {
-                    el.className = 'px-1.5 py-0.2 rounded bg-amber-950 text-[9px] font-mono font-bold text-amber-300 border border-amber-500/50';
+                    el.className = 'tag t-warn';
                 } else {
-                    el.className = 'px-1.5 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-emerald-300 border border-emerald-500/30';
+                    el.className = 'tag t-ok';
                 }
             }
 
@@ -1875,9 +1278,8 @@
                 const curTab = state.invTab === 'box' ? 'box' : (state.invTab === 'trash' ? 'trash' : 'bag');
                 const isBag = curTab === 'bag';
                 const isTrash = curTab === 'trash';
-                const activeCls = 'flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95';
-                const activeTrashCls = 'flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/40 whitespace-nowrap transition active:scale-95';
-                const idleCls = 'flex flex-nowrap items-center justify-center gap-1 px-1 py-1.5 rounded-lg text-[10px] font-bold text-slate-400 hover:text-slate-200 border border-transparent whitespace-nowrap transition active:scale-95';
+                const activeCls = 'inv-tab is-on';
+                const idleCls = 'inv-tab';
 
                 if (tabBag && tabBox) {
                     tabBag.setAttribute('aria-selected', curTab === 'bag' ? 'true' : 'false');
@@ -1885,16 +1287,16 @@
                     if (tabTrash) tabTrash.setAttribute('aria-selected', isTrash ? 'true' : 'false');
                     tabBag.className = curTab === 'bag' ? activeCls : idleCls;
                     tabBox.className = curTab === 'box' ? activeCls : idleCls;
-                    if (tabTrash) tabTrash.className = isTrash ? activeTrashCls : idleCls;
+                    if (tabTrash) tabTrash.className = isTrash ? activeCls : idleCls;
                 }
                 if (btnAll && btnSkh) {
                     const isSkhOnly = state.invFilter === 'skh';
                     btnAll.className = !isSkhOnly
-                        ? 'px-2 py-1 rounded-lg text-[10px] font-bold bg-cyan-500/20 text-cyan-200 border border-cyan-500/40 whitespace-nowrap transition active:scale-95'
-                        : 'px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-slate-200 whitespace-nowrap transition active:scale-95';
+                        ? 'mini is-on'
+                        : 'mini';
                     btnSkh.className = isSkhOnly
-                        ? 'px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40 whitespace-nowrap transition active:scale-95'
-                        : 'px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-900 text-slate-400 border border-white/10 hover:text-amber-300 whitespace-nowrap transition active:scale-95';
+                        ? 'mini is-on'
+                        : 'mini';
                 }
 
                 const trashItems = (game && Array.isArray(game.trash_items)) ? game.trash_items : [];
@@ -1907,28 +1309,28 @@
                 if (badgeTrash) {
                     badgeTrash.textContent = String(trashItems.length);
                     badgeTrash.className = trashItems.length > 0
-                        ? 'px-1 py-0.2 rounded bg-rose-950 text-[9px] font-mono font-bold text-rose-300 border border-rose-500/40 shrink-0'
-                        : 'px-1 py-0.2 rounded bg-slate-950/80 text-[9px] font-mono font-bold text-slate-400 border border-white/10 shrink-0';
+                        ? 'tag t-bad'
+                        : 'tag';
                 }
 
                 if (!game || !game.bridge_online || !game.in_game) {
                     setInvBadgeTone(badgeBag, 0, 0, false);
                     setInvBadgeTone(badgeBox, 0, 0, false);
                     if (pill) {
-                        pill.textContent = (!game || !game.bridge_online) ? 'Offline' : 'Chờ game';
-                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap';
+                        pill.textContent = (!game || !game.bridge_online) ? 'Mất kết nối' : 'Chờ game';
+                        pill.className = 'tag';
                     }
                     if (capLabel) capLabel.textContent = 'Đã dùng: -- / -- ô';
                     if (capFree) capFree.textContent = 'Trống: -- ô';
                     if (progressBar) {
                         progressBar.style.width = '0%';
-                        progressBar.className = 'h-full rounded-full bg-slate-600 transition-all duration-300';
+                        progressBar.className = 'meter-fill';
                     }
                     if (alertBanner) alertBanner.classList.add('hidden');
                     if (skhSummary) skhSummary.textContent = 'SKH: 0';
                     if (footerCount) footerCount.textContent = '0 vật phẩm';
                     if (footerGold) footerGold.textContent = 'Vàng: --';
-                    setPlaceholderText(listEl, (!game || !game.bridge_online) ? 'Chưa kết nối GameBridge.' : 'Chưa vào game.');
+                    setPlaceholderText(listEl, (!game || !game.bridge_online) ? 'Chưa kết nối được với game.' : 'Chưa vào game.');
                     return;
                 }
 
@@ -1952,7 +1354,6 @@
                 }
                 if (cleanBtn) {
                     cleanBtn.disabled = Boolean(game.cleaning_bag);
-                    cleanBtn.classList.toggle('opacity-60', Boolean(game.cleaning_bag));
                 }
                 if (cleanStatus) {
                     const msg = (game.last_clean_status || '').trim();
@@ -1962,8 +1363,8 @@
                             ? (msg || 'Đang xử lý dọn đồ / chuyển rương...')
                             : `${msg}${game.bag_cleaned_count > 0 ? ` (Đã dọn tổng: ${game.bag_cleaned_count})` : ''}`;
                         cleanStatus.className = game.cleaning_bag
-                            ? 'text-[9px] font-mono text-cyan-300 leading-snug'
-                            : 'text-[9px] font-mono text-slate-400 leading-snug';
+                            ? 'status-line'
+                            : 'status-line';
                     } else {
                         cleanStatus.classList.add('hidden');
                     }
@@ -1974,21 +1375,21 @@
                     if (pill) {
                         pill.textContent = `${trashItems.length} quy tắc`;
                         pill.className = trashItems.length > 0
-                            ? 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap'
-                            : 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap';
+                            ? 'tag t-bad'
+                            : 'tag';
                     }
                     if (capLabel) capLabel.textContent = `Danh sách rác: ${trashItems.length} mục`;
                     if (capFree) {
                         capFree.textContent = `Túi trống: ${Math.max(0, bagTotal - bagUsed)} ô`;
-                        capFree.className = (bagTotal - bagUsed <= 0) ? 'text-rose-400 font-bold' : 'text-slate-300';
+                        capFree.className = (bagTotal - bagUsed <= 0) ? 't-bad' : 't-mute';
                     }
                     if (progressBar) {
                         progressBar.style.width = bagTotal > 0 ? `${Math.min(100, Math.round((bagUsed * 100) / bagTotal))}%` : '0%';
-                        progressBar.className = 'h-full rounded-full bg-rose-500/80 transition-all duration-300';
+                        progressBar.className = 'meter-fill t-bad';
                     }
                     if (alertBanner && alertText) {
-                        alertBanner.className = 'flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border bg-slate-900/90 border-white/10 text-slate-300';
-                        alertText.textContent = 'Đồ SKH và đồ có Sao Pha Lê (SPL) luôn được bảo vệ. Vứt chạy ngay tại map; Bán bay về làng rồi quay lại map cũ.';
+                        alertBanner.className = 'inv-alert';
+                        alertText.textContent = 'Đồ SKH và đồ có Sao Pha Lê (SPL) luôn được bảo vệ. Món đặt Vứt được bỏ ngay tại chỗ, món đặt Bán được mang về làng bán.';
                     }
                     if (skhSummary) skhSummary.textContent = 'Bảo vệ SKH/SPL';
                     const qTrash = (state.invSearch || '').trim().toLowerCase();
@@ -2008,48 +1409,48 @@
                     const tFrag = document.createDocumentFragment();
                     filteredTrash.forEach(tr => {
                         const row = document.createElement('div');
-                        row.className = 'flex flex-col gap-1 px-2 py-1.5 rounded-lg border border-white/10 bg-slate-900/85';
+                        row.className = 'item';
                         const top = document.createElement('div');
-                        top.className = 'flex items-center justify-between gap-1.5';
+                        top.className = 'line-row';
                         const left = document.createElement('div');
-                        left.className = 'flex items-center gap-1.5 min-w-0';
+                        left.className = 'line-info';
                         const idTag = document.createElement('span');
-                        idTag.className = 'text-[9px] text-slate-500 shrink-0';
+                        idTag.className = 't-mute';
                         idTag.textContent = `ID:${tr.id}`;
                         left.appendChild(idTag);
                         const nameEl = document.createElement('span');
-                        nameEl.className = 'font-semibold text-slate-100 truncate';
+                        nameEl.className = 'item-name';
                         nameEl.textContent = String(tr.name || ('Item #' + tr.id));
                         left.appendChild(nameEl);
                         top.appendChild(left);
                         const modeTag = document.createElement('span');
                         const isDrop = tr.action === 'drop';
                         modeTag.className = isDrop
-                            ? 'px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold shrink-0'
-                            : 'px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold shrink-0';
+                            ? 'tag t-bad'
+                            : 'tag t-warn';
                         modeTag.textContent = isDrop ? 'Vứt tại map' : 'Bán tại làng';
                         top.appendChild(modeTag);
                         row.appendChild(top);
 
                         const actRow = document.createElement('div');
-                        actRow.className = 'flex items-center justify-end gap-1';
+                        actRow.className = 'line-acts';
                         const btnSell = document.createElement('button');
                         btnSell.type = 'button';
                         btnSell.className = !isDrop
-                            ? 'px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-500/50 text-[9px] font-bold'
-                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-950/60 text-slate-300 border border-white/10 text-[9px]';
+                            ? 'mini is-on t-warn'
+                            : 'mini';
                         btnSell.textContent = 'Bán';
                         btnSell.addEventListener('click', () => setTrashRule(tr.id, tr.name, 'sell'));
                         const btnDrop = document.createElement('button');
                         btnDrop.type = 'button';
                         btnDrop.className = isDrop
-                            ? 'px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-500/50 text-[9px] font-bold'
-                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-300 border border-white/10 text-[9px]';
+                            ? 'mini is-on t-bad'
+                            : 'mini';
                         btnDrop.textContent = 'Vứt';
                         btnDrop.addEventListener('click', () => setTrashRule(tr.id, tr.name, 'drop'));
                         const btnDel = document.createElement('button');
                         btnDel.type = 'button';
-                        btnDel.className = 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/10 text-[9px]';
+                        btnDel.className = 'mini';
                         btnDel.textContent = 'Xóa';
                         btnDel.addEventListener('click', () => removeTrashRule(tr.id, tr.name));
                         actRow.appendChild(btnSell);
@@ -2077,13 +1478,13 @@
                 if (!synced) {
                     if (pill) {
                         pill.textContent = 'Chưa đồng bộ';
-                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-900 text-slate-400 border border-white/10 whitespace-nowrap';
+                        pill.className = 'tag';
                     }
                     if (capLabel) capLabel.textContent = 'Đã dùng: -- / -- ô';
                     if (capFree) capFree.textContent = 'Trống: -- ô';
                     if (progressBar) {
                         progressBar.style.width = '0%';
-                        progressBar.className = 'h-full rounded-full bg-slate-600 transition-all duration-300';
+                        progressBar.className = 'meter-fill';
                     }
                     if (alertBanner) alertBanner.classList.add('hidden');
                     if (footerCount) footerCount.textContent = '0 vật phẩm';
@@ -2098,37 +1499,37 @@
                 if (capFree) {
                     capFree.textContent = `Trống: ${free} ô`;
                     capFree.className = free === 0
-                        ? 'text-rose-400 font-bold'
-                        : (free <= 3 ? 'text-amber-300 font-bold' : 'text-emerald-300');
+                        ? 't-bad'
+                        : (free <= 3 ? 't-warn' : 't-ok');
                 }
                 if (progressBar) {
                     progressBar.style.width = `${pct}%`;
                     if (free === 0 || pct >= 100) {
-                        progressBar.className = 'h-full rounded-full bg-rose-500 transition-all duration-300';
+                        progressBar.className = 'meter-fill t-bad';
                     } else if (free <= 3 || pct >= 80) {
-                        progressBar.className = 'h-full rounded-full bg-amber-400 transition-all duration-300';
+                        progressBar.className = 'meter-fill t-warn';
                     } else {
-                        progressBar.className = 'h-full rounded-full bg-emerald-500 transition-all duration-300';
+                        progressBar.className = 'meter-fill t-ok';
                     }
                 }
                 if (pill) {
                     if (free === 0) {
-                        pill.textContent = 'ĐÃ ĐẦY';
-                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40 whitespace-nowrap';
+                        pill.textContent = 'Đã đầy';
+                        pill.className = 'tag t-bad';
                     } else if (free <= 3) {
                         pill.textContent = `Sắp đầy (${free})`;
-                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 whitespace-nowrap';
+                        pill.className = 'tag t-warn';
                     } else {
                         pill.textContent = `Còn ${free} ô`;
-                        pill.className = 'px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 whitespace-nowrap';
+                        pill.className = 'tag t-ok';
                     }
                 }
                 if (alertBanner && alertText) {
                     if (free === 0) {
-                        alertBanner.className = 'flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border bg-rose-950/60 border-rose-500/40 text-rose-200';
+                        alertBanner.className = 'inv-alert t-bad';
                         alertText.textContent = `${targetLabel} đã đầy (${used}/${total}). Hãy vào game để cất hoặc bán bớt đồ.`;
                     } else if (free <= 3) {
-                        alertBanner.className = 'flex items-center gap-1.5 rounded-lg px-2 py-1 text-[10px] font-medium border bg-amber-950/50 border-amber-500/35 text-amber-200';
+                        alertBanner.className = 'inv-alert t-warn';
                         alertText.textContent = `${targetLabel} sắp đầy (chỉ còn ${free} ô trống).`;
                     } else {
                         alertBanner.classList.add('hidden');
@@ -2184,7 +1585,7 @@
                 rowsToRender.forEach(({ slot, item }) => {
                     const row = document.createElement('div');
                     if (!item) {
-                        row.className = 'flex items-center justify-between gap-2 px-2 py-1 rounded border border-dashed border-white/10 bg-slate-900/30 text-slate-600 text-[10px]';
+                        row.className = 'item-empty';
                         const left = document.createElement('span');
                         left.textContent = `#${slot}  Trống`;
                         row.appendChild(left);
@@ -2199,58 +1600,58 @@
                     const trashAction = (item.trash_action || (trashEntry ? trashEntry.action : '') || '').toLowerCase();
 
                     row.className = isSkh
-                        ? 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-amber-500/35 bg-amber-950/20'
+                        ? 'item is-skh'
                         : (trashAction
-                            ? 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-rose-500/30 bg-rose-950/15'
-                            : 'flex flex-col gap-0.5 px-2 py-1.5 rounded-lg border border-white/5 bg-slate-900/80');
+                            ? 'item is-trash'
+                            : 'item');
 
                     const top = document.createElement('div');
-                    top.className = 'flex items-center justify-between gap-1.5';
+                    top.className = 'line-row';
 
                     const left = document.createElement('div');
-                    left.className = 'flex items-center gap-1.5 min-w-0';
+                    left.className = 'line-info';
 
                     const slotTag = document.createElement('span');
-                    slotTag.className = 'text-[9px] text-slate-500 shrink-0';
+                    slotTag.className = 't-mute';
                     slotTag.textContent = `#${slot}`;
                     left.appendChild(slotTag);
 
                     const nameEl = document.createElement('span');
                     nameEl.className = isSkh
-                        ? 'font-bold text-amber-300 truncate'
-                        : 'font-semibold text-slate-100 truncate';
+                        ? 'item-name'
+                        : 'item-name';
                     nameEl.textContent = String(item.name || 'Item');
                     left.appendChild(nameEl);
 
                     top.appendChild(left);
 
                     const right = document.createElement('div');
-                    right.className = 'flex items-center gap-1 shrink-0';
+                    right.className = 'line-acts';
 
                     const qty = Number(item.qty ?? 1);
                     if (qty > 1) {
                         const qtyTag = document.createElement('span');
-                        qtyTag.className = 'px-1 py-0.2 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/30 text-[9px] font-bold';
+                        qtyTag.className = 'tag t-info';
                         qtyTag.textContent = `x${fmtNum(qty)}`;
                         right.appendChild(qtyTag);
                     }
                     if (isSkh) {
                         const skhTag = document.createElement('span');
-                        skhTag.className = 'px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[9px] font-bold';
+                        skhTag.className = 'tag tag-star';
                         skhTag.textContent = 'SKH';
                         right.appendChild(skhTag);
                     }
                     if (hasSpl) {
                         const splTag = document.createElement('span');
-                        splTag.className = 'px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 text-[9px] font-bold';
+                        splTag.className = 'tag t-info';
                         splTag.textContent = 'SPL';
                         right.appendChild(splTag);
                     }
                     if (trashAction) {
                         const trTag = document.createElement('span');
                         trTag.className = trashAction === 'drop'
-                            ? 'px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 text-[9px] font-bold'
-                            : 'px-1 py-0.2 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[9px] font-bold';
+                            ? 'tag t-bad'
+                            : 'tag t-warn';
                         trTag.textContent = trashAction === 'drop' ? 'Rác: Vứt' : 'Rác: Bán';
                         right.appendChild(trTag);
                     }
@@ -2261,20 +1662,20 @@
                     if (opts.length > 0) {
                         const optLine = document.createElement('div');
                         optLine.className = isSkh
-                            ? 'text-[9px] text-amber-200/80 pl-5 leading-snug break-words'
-                            : 'text-[9px] text-slate-400 pl-5 leading-snug break-words';
-                        optLine.textContent = opts.join(' • ');
+                            ? 'item-opts'
+                            : 'item-opts';
+                        optLine.textContent = opts.join(', ');
                         row.appendChild(optLine);
                     }
 
                     // Per-item action strip: Chest transfer + Trash list (Sell/Drop/Remove)
                     const actBar = document.createElement('div');
-                    actBar.className = 'flex flex-wrap items-center justify-end gap-1 pt-1 mt-0.5 border-t border-white/5';
+                    actBar.className = 'line-acts';
 
                     const transferBtn = document.createElement('button');
                     transferBtn.type = 'button';
                     transferBtn.disabled = Boolean(game.cleaning_bag);
-                    transferBtn.className = 'px-1.5 py-0.5 rounded bg-cyan-950/70 hover:bg-cyan-900 text-cyan-200 border border-cyan-500/35 text-[9px] font-bold disabled:opacity-50 transition active:scale-95';
+                    transferBtn.className = 'mini';
                     transferBtn.title = isBag ? 'Về nhà cất món này vào rương rồi quay lại map cũ' : 'Về nhà lấy món này ra túi rồi quay lại map cũ';
                     transferBtn.textContent = isBag ? 'Cất rương' : 'Lấy ra túi';
                     transferBtn.addEventListener('click', () => transferBoxItem(isBag ? 'to_box' : 'from_box', slot, itemId, item.name));
@@ -2282,20 +1683,20 @@
 
                     if (isSkh) {
                         const lockTag = document.createElement('span');
-                        lockTag.className = 'px-1.5 py-0.5 rounded bg-amber-950/50 text-amber-300/90 border border-amber-500/25 text-[9px]';
+                        lockTag.className = 'tag t-warn';
                         lockTag.textContent = 'Bảo vệ SKH';
                         actBar.appendChild(lockTag);
                     } else if (hasSpl) {
                         const lockTag = document.createElement('span');
-                        lockTag.className = 'px-1.5 py-0.5 rounded bg-sky-950/50 text-sky-300/90 border border-sky-500/25 text-[9px]';
+                        lockTag.className = 'tag t-info';
                         lockTag.textContent = 'Có SPL';
                         actBar.appendChild(lockTag);
                     } else if (itemId >= 0) {
                         const btnSell = document.createElement('button');
                         btnSell.type = 'button';
                         btnSell.className = trashAction === 'sell'
-                            ? 'px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-500/50 text-[9px] font-bold'
-                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-950/60 text-slate-300 border border-white/10 text-[9px] transition active:scale-95';
+                            ? 'mini is-on t-warn'
+                            : 'mini';
                         btnSell.title = 'Thêm vào danh sách rác (Bán tại làng)';
                         btnSell.textContent = 'Bán';
                         btnSell.addEventListener('click', () => setTrashRule(itemId, item.name, 'sell'));
@@ -2304,8 +1705,8 @@
                         const btnDrop = document.createElement('button');
                         btnDrop.type = 'button';
                         btnDrop.className = trashAction === 'drop'
-                            ? 'px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-500/50 text-[9px] font-bold'
-                            : 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-950/60 text-slate-300 border border-white/10 text-[9px] transition active:scale-95';
+                            ? 'mini is-on t-bad'
+                            : 'mini';
                         btnDrop.title = 'Thêm vào danh sách rác (Vứt ngay tại map đang treo)';
                         btnDrop.textContent = 'Vứt';
                         btnDrop.addEventListener('click', () => setTrashRule(itemId, item.name, 'drop'));
@@ -2314,7 +1715,7 @@
                         if (trashAction) {
                             const btnUntrash = document.createElement('button');
                             btnUntrash.type = 'button';
-                            btnUntrash.className = 'px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-white/10 text-[9px] transition active:scale-95';
+                            btnUntrash.className = 'mini';
                             btnUntrash.title = 'Bỏ khỏi danh sách rác';
                             btnUntrash.textContent = 'Bỏ rác';
                             btnUntrash.addEventListener('click', () => removeTrashRule(itemId, item.name));
@@ -2385,8 +1786,7 @@
                     cardStatBag.addEventListener('click', () => {
                         state.invTab = 'bag';
                         renderInventoryPanel(state.lastGameStatus);
-                        const panel = document.getElementById('panel-inventory');
-                        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        showView('inv');
                     });
                 }
                 const autoCleanChk = document.getElementById('inv-auto-clean');
@@ -2428,6 +1828,11 @@
             })();
 
             // Update Live Character Telemetry, Mod State Badges & SKH Equipment List (XSS-safe DOM API)
+            function setBar(id, pct) {
+                const el = document.getElementById(id);
+                if (el) el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+            }
+
             function updateGameTelemetry(game) {
                 state.lastGameStatus = game || null;
                 renderInventoryPanel(game || null);
@@ -2466,26 +1871,28 @@
                 function clearModHighlights() {
                     flagCmds.forEach(cmd => {
                         const btn = document.querySelector(`[data-cmd="${cmd}"]`);
-                        if (btn) btn.classList.remove('ring-1', 'ring-emerald-400', 'bg-emerald-900/40', 'text-emerald-200');
+                        if (btn) btn.classList.remove('is-on');
                     });
-                    if (autoFarmTxt && !autoFarmBtn?.disabled) autoFarmTxt.textContent = 'COMBO TDLT + TÀN SÁT (24/7)';
+                    if (autoFarmTxt && !autoFarmBtn?.disabled) autoFarmTxt.textContent = 'Treo TDLT + Tàn Sát';
                     if (autoTdltTxt && !autoTdltBtn?.disabled) autoTdltTxt.textContent = 'Chỉ TDLT';
-                    if (autoTdltBtn) autoTdltBtn.classList.remove('ring-1', 'ring-emerald-400');
+                    if (autoTdltBtn) autoTdltBtn.classList.remove('is-on');
                     if (autoTsTxt && !autoTsBtn?.disabled) autoTsTxt.textContent = 'Chỉ Tàn Sát';
-                    if (autoTsBtn) autoTsBtn.classList.remove('ring-1', 'ring-cyan-400');
+                    if (autoTsBtn) autoTsBtn.classList.remove('is-on');
+                    if (autoFarmBtn) autoFarmBtn.classList.remove('is-on');
+                    ['bar-hp', 'bar-ki'].forEach(id => setBar(id, 0));
                 }
 
                 if (!game || !game.bridge_online) {
-                    if (dot) dot.className = 'w-2 h-2 rounded-full bg-slate-500';
+                    if (dot) dot.className = 'dot';
                     if (badgeWd) {
-                        badgeWd.textContent = 'Bridge: Offline';
-                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-400 border border-white/10';
+                        badgeWd.textContent = 'Mất kết nối game';
+                        badgeWd.className = 'tag';
                     }
                     if (elName) {
-                        elName.textContent = 'Bridge chưa kết nối';
-                        elName.className = 'font-semibold text-slate-400 font-mono';
+                        elName.textContent = 'Chưa kết nối game';
+                        elName.className = 'hero-name t-mute';
                     }
-                    resetCharStats('Chưa kết nối GameBridge.', 'Chưa kết nối GameBridge.');
+                    resetCharStats('Chưa kết nối được với game.', 'Chưa kết nối được với game.');
                     clearModHighlights();
                     return;
                 }
@@ -2494,48 +1901,50 @@
                 if (badgeWd) {
                     if (game.cleaning_bag) {
                         badgeWd.textContent = 'Đang dọn rác...';
-                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40';
+                        badgeWd.className = 'tag t-info';
                     } else if (game.autofarm_active && game.farm_fallback_active) {
-                        badgeWd.textContent = 'Up chay (Hết TDLT)';
-                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40';
+                        badgeWd.textContent = 'Đang treo, hết TDLT';
+                        badgeWd.className = 'tag t-warn';
                     } else if (game.autofarm_active) {
-                        badgeWd.textContent = 'Auto 24/7: ĐANG BẬT';
-                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+                        badgeWd.textContent = 'Đang treo';
+                        badgeWd.className = 'tag t-ok';
                     } else {
-                        badgeWd.textContent = 'Watchdog: Chờ';
-                        badgeWd.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-400 border border-white/10';
+                        badgeWd.textContent = 'Chưa treo';
+                        badgeWd.className = 'tag';
                     }
                 }
 
                 if (game.in_game) {
-                    if (dot) dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+                    if (dot) dot.className = 'dot t-ok';
                     if (elName) {
                         const charName = game.char_name ? String(game.char_name) : 'Chưa rõ';
                         elName.textContent = charName + (game.has_pet ? ' (+Đệ tử)' : '');
-                        elName.className = 'font-bold text-emerald-400 font-mono';
+                        elName.className = 'hero-name';
                     }
                     if (elLoc) {
                         const mName = game.map_name && game.map_name !== 'Unknown' ? game.map_name : `Map ${game.map_id ?? '--'}`;
-                        const svSuffix = game.server_name ? ` • ${game.server_name}` : '';
-                        elLoc.textContent = `${mName} [${game.map_id ?? '--'}] • Khu ${game.zone ?? '--'}${svSuffix}`;
+                        const svSuffix = game.server_name ? `, ${game.server_name}` : '';
+                        elLoc.textContent = `${mName}, khu ${game.zone ?? '--'}${svSuffix}`;
                     }
                     if (elPower) elPower.textContent = fmtNum(game.power);
                     if (elPotential) elPotential.textContent = fmtNum(game.potential);
                     if (elHpMp) {
                         const hpPct = game.hp_max > 0 ? Math.round((game.hp * 100) / game.hp_max) : 0;
                         const mpPct = game.mp_max > 0 ? Math.round((game.mp * 100) / game.mp_max) : 0;
-                        elHpMp.textContent = `${fmtNum(game.hp)} (${hpPct}%) / ${mpPct}% KI`;
+                        elHpMp.textContent = `${fmtNum(game.hp)} (${hpPct}%) / ${mpPct}%`;
+                        setBar('bar-hp', hpPct);
+                        setBar('bar-ki', mpPct);
                     }
                     if (elBag) {
                         if (game.bag_total !== undefined) {
                             const bf = Number(game.bag_free ?? 0);
-                            elBag.textContent = `${game.bag_used ?? 0}/${game.bag_total} ô (Trống ${bf}) • ${fmtNum(game.gold)} vàng`;
+                            elBag.textContent = `${game.bag_used ?? 0}/${game.bag_total} ô, ${fmtNum(game.gold)} vàng`;
                             elBag.className = bf === 0
-                                ? 'text-rose-400 font-bold truncate'
-                                : (bf <= 3 ? 'text-amber-300 font-bold truncate' : 'text-slate-200 font-bold truncate');
+                                ? 't-bad'
+                                : (bf <= 3 ? 't-warn' : '');
                         } else {
                             elBag.textContent = `${fmtNum(game.gold)} vàng`;
-                            elBag.className = 'text-slate-200 font-bold truncate';
+                            elBag.className = '';
                         }
                     }
 
@@ -2544,13 +1953,13 @@
                     if (elSkhCount) elSkhCount.textContent = `${skhItems.length} món`;
                     if (elSkhList) {
                         if (skhItems.length === 0) {
-                            setPlaceholderText(elSkhList, 'Chưa phát hiện đồ SKH trong hành trang.');
+                            setPlaceholderText(elSkhList, 'Chưa có món SKH nào.');
                         } else {
                             const frag = document.createDocumentFragment();
                             skhItems.forEach(item => {
                                 const row = document.createElement('div');
-                                row.className = 'text-amber-300 bg-amber-950/30 border border-amber-500/20 rounded px-1.5 py-0.5';
-                                row.textContent = `✨ ${String(item)}`;
+                                row.className = 'line strong';
+                                row.textContent = String(item);
                                 frag.appendChild(row);
                             });
                             elSkhList.replaceChildren(frag);
@@ -2576,22 +1985,22 @@
 
                             const autoBar = document.createElement('div');
                             autoBar.className = selMismatch
-                                ? 'flex flex-col gap-0.5 bg-amber-950/35 border border-amber-500/35 rounded px-2 py-1 mb-1 text-[10px]'
-                                : 'flex flex-col gap-0.5 bg-emerald-950/35 border border-emerald-500/25 rounded px-2 py-1 mb-1 text-[10px]';
+                                ? 'callout'
+                                : 'callout';
                             const autoLabel = document.createElement('span');
-                            autoLabel.className = 'text-emerald-300 font-semibold truncate';
+                            autoLabel.className = 't-ok strong';
                             autoLabel.textContent = autoNames.length > 0
-                                ? `Auto hiện tại: ${autoNames.join(' • ')}`
-                                : 'Auto hiện tại: Chưa gán chiêu nào';
+                                ? `Tự đánh: ${autoNames.join(', ')}`
+                                : 'Chưa gán chiêu tự đánh';
                             autoBar.appendChild(autoLabel);
                             if (selName) {
                                 const selLabel = document.createElement('span');
                                 selLabel.className = selMismatch
-                                    ? 'text-amber-300 text-[9px] truncate'
-                                    : 'text-slate-300 text-[9px] truncate';
+                                    ? 't-warn'
+                                    : 't-mute';
                                 selLabel.textContent = selMismatch
                                     ? `Đang chọn: ${selName} (đang đồng bộ lại về Auto)`
-                                    : `Đang chọn: ${selName}${game.auto_pick_stuck ? ' • Auto-Pick đang kẹt' : ''}`;
+                                    : `Đang chọn: ${selName}${game.auto_pick_stuck ? ', tự nhặt đang kẹt' : ''}`;
                                 autoBar.appendChild(selLabel);
                             }
                             frag.appendChild(autoBar);
@@ -2601,41 +2010,41 @@
                                 const isAuto = Boolean(sk.is_auto);
                                 const autoSlots = Array.isArray(sk.auto_slots) ? sk.auto_slots : [];
                                 row.className = isAuto
-                                    ? 'flex items-center justify-between gap-1.5 bg-emerald-950/25 border border-emerald-500/30 rounded px-2 py-1'
-                                    : 'flex items-center justify-between gap-1.5 bg-slate-900/80 border border-white/5 rounded px-2 py-1';
+                                    ? 'line line-row'
+                                    : 'line line-row';
 
                                 const info = document.createElement('div');
-                                info.className = 'flex flex-wrap items-center gap-1 min-w-0';
+                                info.className = 'line-info';
 
                                 const nameEl = document.createElement('span');
-                                nameEl.className = isAuto ? 'text-emerald-300 font-bold truncate' : 'text-cyan-300 font-bold truncate';
+                                nameEl.className = isAuto ? 'strong' : 'strong';
                                 nameEl.textContent = sk.name ? String(sk.name) : `Chiêu #${String(sk.id ?? '?')}`;
                                 info.appendChild(nameEl);
 
                                 const lvlEl = document.createElement('span');
-                                lvlEl.className = 'text-amber-300 text-[10px] whitespace-nowrap';
+                                lvlEl.className = 't-mute';
                                 lvlEl.textContent = `Cấp ${sk.point ?? 0}`;
                                 info.appendChild(lvlEl);
 
                                 const hbSlot = Number(sk.hotbar_slot);
                                 if (Number.isInteger(hbSlot) && hbSlot >= 1 && hbSlot <= 10) {
                                     const hbEl = document.createElement('span');
-                                    hbEl.className = 'text-slate-300 text-[9px] bg-slate-800 px-1 py-0.5 rounded border border-white/10 whitespace-nowrap';
+                                    hbEl.className = 'tag';
                                     hbEl.textContent = `Ô ${hbSlot}`;
                                     info.appendChild(hbEl);
                                 }
 
                                 if (sk.is_melee) {
                                     const meleeEl = document.createElement('span');
-                                    meleeEl.className = 'text-sky-300 text-[9px] bg-sky-950/60 px-1 py-0.5 rounded border border-sky-500/30 whitespace-nowrap';
+                                    meleeEl.className = 'tag t-info';
                                     meleeEl.textContent = 'Cận chiến';
                                     info.appendChild(meleeEl);
                                 }
 
                                 if (isAuto) {
                                     const autoBadge = document.createElement('span');
-                                    autoBadge.className = 'text-emerald-300 text-[9px] bg-emerald-950/70 px-1 py-0.5 rounded border border-emerald-500/40 whitespace-nowrap font-bold';
-                                    autoBadge.textContent = autoSlots.length > 0 ? `Auto #${autoSlots.join(',')}` : 'Đang Auto';
+                                    autoBadge.className = 'tag t-ok';
+                                    autoBadge.textContent = autoSlots.length > 0 ? `Tự đánh ${autoSlots.join(', ')}` : 'Tự đánh';
                                     info.appendChild(autoBadge);
                                 }
 
@@ -2644,14 +2053,14 @@
                                 const skillId = Number(sk.id);
                                 if (Number.isInteger(skillId) && skillId >= 0) {
                                     const btnWrap = document.createElement('div');
-                                    btnWrap.className = 'flex items-center gap-1 shrink-0';
+                                    btnWrap.className = 'line-acts';
 
                                     if (!autoSlots.includes(1)) {
                                         const btnPrimary = document.createElement('button');
                                         btnPrimary.type = 'button';
-                                        btnPrimary.className = 'text-[9px] px-1.5 py-0.5 rounded bg-amber-950/70 hover:bg-amber-900 text-amber-300 border border-amber-500/30 active:scale-95 transition whitespace-nowrap';
+                                        btnPrimary.className = 'mini';
                                         btnPrimary.title = 'Đặt làm chiêu chính ở ô Auto #1';
-                                        btnPrimary.textContent = 'Chính';
+                                        btnPrimary.textContent = 'Đặt làm chính';
                                         btnPrimary.addEventListener('click', () => assignSkillAuto(skillId, sk.name, 'primary', 1));
                                         btnWrap.appendChild(btnPrimary);
                                     }
@@ -2659,10 +2068,10 @@
                                     const btn = document.createElement('button');
                                     btn.type = 'button';
                                     btn.className = isAuto
-                                        ? 'text-[9px] px-1.5 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-500/30 active:scale-95 transition whitespace-nowrap'
-                                        : 'text-[9px] px-1.5 py-0.5 rounded bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-500/30 active:scale-95 transition whitespace-nowrap';
+                                        ? 'mini t-bad'
+                                        : 'mini';
                                     btn.title = isAuto ? 'Gỡ chiêu này khỏi Auto Skill' : 'Thêm chiêu này vào Auto Skill (không tắt Tàn sát)';
-                                    btn.textContent = isAuto ? 'Bỏ Auto' : 'Gán Auto';
+                                    btn.textContent = isAuto ? 'Bỏ tự đánh' : 'Tự đánh';
                                     btn.addEventListener('click', () => assignSkillAuto(skillId, sk.name, isAuto ? 'remove' : 'add', 1));
                                     btnWrap.appendChild(btn);
 
@@ -2675,12 +2084,14 @@
                         }
                     }
                 } else {
-                    if (dot) dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                    if (dot) dot.className = 'dot t-warn';
                     if (elName) {
-                        elName.textContent = 'Đang ở màn hình chờ / Kết nối...';
-                        elName.className = 'font-semibold text-amber-300 font-mono';
+                        elName.textContent = 'Đang ở màn hình chờ';
+                        elName.className = 'hero-name t-warn';
                     }
                     resetCharStats('Chưa vào game.', 'Chưa vào game.');
+                    setBar('bar-hp', 0);
+                    setBar('bar-ki', 0);
                 }
 
                 // Sync real-time mod button active states
@@ -2689,9 +2100,9 @@
                     if (!btn) return;
                     const isOn = Boolean(game['mod_' + cmd]);
                     if (isOn) {
-                        btn.classList.add('ring-1', 'ring-emerald-400', 'bg-emerald-900/40', 'text-emerald-200');
+                        btn.classList.add('is-on');
                     } else {
-                        btn.classList.remove('ring-1', 'ring-emerald-400', 'bg-emerald-900/40', 'text-emerald-200');
+                        btn.classList.remove('is-on');
                     }
                 });
 
@@ -2699,22 +2110,21 @@
                 const tsActive = Boolean(game.mod_ts);
                 if (autoFarmTxt && !autoFarmBtn?.disabled) {
                     autoFarmTxt.textContent = (tdltActive && tsActive)
-                        ? '🟢 COMBO TDLT + TÀN SÁT: ĐANG CHẠY'
-                        : 'COMBO TDLT + TÀN SÁT (24/7)';
+                        ? 'Đang treo TDLT + Tàn Sát'
+                        : 'Treo TDLT + Tàn Sát';
                 }
+                if (autoFarmBtn) autoFarmBtn.classList.toggle('is-on', tdltActive && tsActive);
                 if (autoTdltTxt && !autoTdltBtn?.disabled) {
-                    autoTdltTxt.textContent = tdltActive ? '🟢 TDLT: ĐANG BẬT' : 'Chỉ TDLT';
+                    autoTdltTxt.textContent = tdltActive ? 'TDLT đang bật' : 'Chỉ TDLT';
                 }
                 if (autoTdltBtn) {
-                    autoTdltBtn.classList.toggle('ring-1', tdltActive && !tsActive);
-                    autoTdltBtn.classList.toggle('ring-emerald-400', tdltActive && !tsActive);
+                    autoTdltBtn.classList.toggle('is-on', tdltActive && !tsActive);
                 }
                 if (autoTsTxt && !autoTsBtn?.disabled) {
-                    autoTsTxt.textContent = tsActive ? '🟢 Tàn Sát: ĐANG BẬT' : 'Chỉ Tàn Sát';
+                    autoTsTxt.textContent = tsActive ? 'Tàn Sát đang bật' : 'Chỉ Tàn Sát';
                 }
                 if (autoTsBtn) {
-                    autoTsBtn.classList.toggle('ring-1', tsActive && !tdltActive);
-                    autoTsBtn.classList.toggle('ring-cyan-400', tsActive && !tdltActive);
+                    autoTsBtn.classList.toggle('is-on', tsActive && !tdltActive);
                 }
 
                 // Sync Auto-Buy TDLT controls and status
@@ -2732,13 +2142,12 @@
                 if (btnBuyTdltNow) {
                     btnBuyTdltNow.disabled = Boolean(game.buying_tdlt);
                     btnBuyTdltNow.textContent = game.buying_tdlt ? 'Đang mua...' : 'Mua ngay';
-                    btnBuyTdltNow.classList.toggle('opacity-60', Boolean(game.buying_tdlt));
                 }
                 if (tdltBuffLbl && typeof game.tdlt_minutes === 'number') {
                     tdltBuffLbl.textContent = game.tdlt_minutes > 0 ? `Còn ${game.tdlt_minutes}p` : 'Hết TDLT';
                     tdltBuffLbl.className = game.tdlt_minutes > 0
-                        ? 'text-[10px] font-mono text-emerald-400'
-                        : 'text-[10px] font-mono text-slate-400';
+                        ? 'tag t-ok'
+                        : 'tag';
                 }
                 if (tdltBuyStatus) {
                     const msg = (game.last_tdlt_status || '').trim();
@@ -2762,18 +2171,17 @@
                 if (btnFreeCharmNow) {
                     btnFreeCharmNow.disabled = Boolean(game.claiming_free_charm);
                     btnFreeCharmNow.textContent = game.claiming_free_charm ? 'Đang nhận...' : 'Nhận ngay';
-                    btnFreeCharmNow.classList.toggle('opacity-60', Boolean(game.claiming_free_charm));
                 }
                 if (freeCharmBadge) {
                     if (game.claiming_free_charm) {
                         freeCharmBadge.textContent = 'Đang nhận...';
-                        freeCharmBadge.className = 'text-[10px] font-mono text-cyan-400 whitespace-nowrap';
+                        freeCharmBadge.className = 'tag t-info';
                     } else if (game.free_charm_claimed_today) {
                         freeCharmBadge.textContent = 'Đã nhận hôm nay';
-                        freeCharmBadge.className = 'text-[10px] font-mono text-emerald-400 whitespace-nowrap';
+                        freeCharmBadge.className = 'tag t-ok';
                     } else {
                         freeCharmBadge.textContent = game.auto_claim_free_charm === false ? 'Đang tắt' : 'Chờ nhận';
-                        freeCharmBadge.className = 'text-[10px] font-mono text-slate-400 whitespace-nowrap';
+                        freeCharmBadge.className = 'tag';
                     }
                 }
                 if (freeCharmStatus) {
@@ -2820,14 +2228,14 @@
                         }
                         const badgeRunning = document.getElementById('badge-running');
                         if (data.emulator_running) {
-                            if (txtStatus) txtStatus.textContent = "Đang chạy 24/7";
+                            if (txtStatus) txtStatus.textContent = "Đang chạy";
                             if (badgeRunning) {
-                                badgeRunning.className = "flex items-center gap-1 text-emerald-400 font-sans font-semibold";
+                                badgeRunning.className = 'server-state t-ok';
                             }
                         } else {
                             if (txtStatus) txtStatus.textContent = "Game chưa bật";
                             if (badgeRunning) {
-                                badgeRunning.className = "flex items-center gap-1 text-amber-400 font-sans font-semibold";
+                                badgeRunning.className = 'server-state t-warn';
                             }
                         }
 
@@ -2974,8 +2382,8 @@
                 activePointerKeys.clear();
                 activeKeyboardKeys.clear();
                 state.canvasPointerDown = false;
-                document.querySelectorAll('[data-key].scale-90').forEach(el => {
-                    el.classList.remove('scale-90', 'brightness-125');
+                document.querySelectorAll('[data-key].is-down').forEach(el => {
+                    el.classList.remove('is-down');
                 });
                 syncHoldHeartbeat();
                 if (keys.length === 0 && !wasDown) return;
@@ -3070,7 +2478,7 @@
                     const held = activePointerKeys.get(e.pointerId);
                     if (!held) return;
                     activePointerKeys.delete(e.pointerId);
-                    btn.classList.remove('scale-90', 'brightness-125');
+                    btn.classList.remove('is-down');
                     try {
                         if (btn.hasPointerCapture && btn.hasPointerCapture(e.pointerId)) {
                             btn.releasePointerCapture(e.pointerId);
@@ -3083,7 +2491,7 @@
                     e.preventDefault();
                     if (activePointerKeys.has(e.pointerId)) return;
                     activePointerKeys.set(e.pointerId, key);
-                    btn.classList.add('scale-90', 'brightness-125');
+                    btn.classList.add('is-down');
                     try { if (btn.setPointerCapture) btn.setPointerCapture(e.pointerId); } catch (err) {}
                     sendKeyHoldStart(key);
                 });
@@ -3114,8 +2522,8 @@
                 const cmd = btn.getAttribute('data-cmd');
                 btn.addEventListener('click', (e) => {
                     e.preventDefault();
-                    btn.classList.add('scale-90', 'ring-2', 'ring-cyan-400');
-                    setTimeout(() => btn.classList.remove('scale-90', 'ring-2', 'ring-cyan-400'), 150);
+                    btn.classList.add('is-down');
+                    setTimeout(() => btn.classList.remove('is-down'), 150);
                     showToast(`Đang thực thi: ${cmd}`, 'indigo');
                     sendModAction(cmd).then(() => {
                         showToast(`Đã thực thi: ${cmd}`, 'emerald');
@@ -3305,7 +2713,7 @@
                 if (btnAutoTs) btnAutoTs.disabled = true;
 
                 if (mode === 'all' && txtAutoFarm) {
-                    txtAutoFarm.textContent = "Đang kích hoạt Auto Combo...";
+                    txtAutoFarm.textContent = "Đang bật chế độ treo...";
                 } else if (mode === 'tdlt' && txtAutoTdlt) {
                     txtAutoTdlt.textContent = "Đang bật TDLT...";
                 } else if (mode === 'ts' && txtAutoTs) {
@@ -3340,7 +2748,7 @@
                     setTimeout(fetchStatus, 2500);
                 } finally {
                     if (btnAutoFarm) btnAutoFarm.disabled = false;
-                    if (txtAutoFarm) txtAutoFarm.textContent = "COMBO TDLT + TÀN SÁT (24/7)";
+                    if (txtAutoFarm) txtAutoFarm.textContent = "Treo TDLT + Tàn Sát";
                     if (btnAutoTdlt) btnAutoTdlt.disabled = false;
                     if (txtAutoTdlt) txtAutoTdlt.textContent = "Chỉ TDLT";
                     if (btnAutoTs) btnAutoTs.disabled = false;
@@ -3529,7 +2937,7 @@
                             return;
                         }
                         if (screenOverlay && overlayText) {
-                            screenOverlay.classList.remove('opacity-0', 'pointer-events-none');
+                            screenOverlay.classList.remove('is-off');
                             overlayText.textContent = "Đang khởi động lại game...";
                         }
                         requestActionScreenshot(3000);
@@ -3665,14 +3073,14 @@
                 dropZone.addEventListener('click', () => fileInput.click());
                 dropZone.addEventListener('dragover', (e) => {
                     e.preventDefault();
-                    dropZone.classList.add('border-cyan-400', 'bg-cyan-950/30');
+                    dropZone.classList.add('is-over');
                 });
                 dropZone.addEventListener('dragleave', () => {
-                    dropZone.classList.remove('border-cyan-400', 'bg-cyan-950/30');
+                    dropZone.classList.remove('is-over');
                 });
                 dropZone.addEventListener('drop', (e) => {
                     e.preventDefault();
-                    dropZone.classList.remove('border-cyan-400', 'bg-cyan-950/30');
+                    dropZone.classList.remove('is-over');
                     const files = e.dataTransfer && e.dataTransfer.files;
                     if (files && files.length > 0) {
                         selectJarFile(files[0]);
@@ -3730,7 +3138,7 @@
                     } finally {
                         if (btnSubmitUpload) {
                             btnSubmitUpload.disabled = false;
-                            btnSubmitUpload.textContent = "Nạp Mod";
+                            btnSubmitUpload.textContent = "Nạp mod";
                         }
                     }
                 });
@@ -3961,7 +3369,7 @@
                 } catch (e) {}
 
                 if (btnDoQuickLogin) btnDoQuickLogin.disabled = true;
-                if (txtQuickLoginBtn) txtQuickLoginBtn.textContent = "Đang nạp RMS & kết nối...";
+                if (txtQuickLoginBtn) txtQuickLoginBtn.textContent = "Đang đăng nhập...";
                 showToast("Đang ghi cấu hình RMS và tự động kết nối vào game...", "indigo");
 
                 // Deduplicated live polling so screen updates during login without piling requests
@@ -3995,7 +3403,7 @@
                         state.loginPollTimer = null;
                     }
                     if (btnDoQuickLogin) btnDoQuickLogin.disabled = false;
-                    if (txtQuickLoginBtn) txtQuickLoginBtn.textContent = "ĐĂNG NHẬP TỰ ĐỘNG";
+                    if (txtQuickLoginBtn) txtQuickLoginBtn.textContent = "Đăng nhập vào game";
                     requestActionScreenshot(250);
                     setTimeout(fetchStatus, 1000);
                 }
@@ -4177,7 +3585,7 @@
                     } finally {
                         if (btnSubmitChangeAuth) {
                             btnSubmitChangeAuth.disabled = false;
-                            btnSubmitChangeAuth.textContent = "Lưu Cấu Hình";
+                            btnSubmitChangeAuth.textContent = "Đổi mật khẩu";
                         }
                     }
                 });
@@ -4265,7 +3673,7 @@
                 const frag = document.createDocumentFragment();
                 const defaultOpt = document.createElement('option');
                 defaultOpt.value = '';
-                defaultOpt.textContent = `-- Chọn Acc đã lưu (${savedProfiles.length}) --`;
+                defaultOpt.textContent = `-- Chọn tài khoản đã lưu (${savedProfiles.length}) --`;
                 frag.appendChild(defaultOpt);
 
                 savedProfiles.forEach(p => {
@@ -4430,11 +3838,11 @@
                 if (!badgeNotifyStatus || !cfg) return;
                 const hasChannel = Boolean((cfg.telegram_bot_token && cfg.telegram_chat_id) || cfg.discord_webhook_url);
                 if (cfg.enabled && hasChannel) {
-                    badgeNotifyStatus.textContent = '🟢 Đang bật 24/7';
-                    badgeNotifyStatus.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40';
+                    badgeNotifyStatus.textContent = 'Đang bật';
+                    badgeNotifyStatus.className = 'tag t-ok';
                 } else {
                     badgeNotifyStatus.textContent = 'Chưa cài';
-                    badgeNotifyStatus.className = 'px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-800 text-slate-400 border border-white/10';
+                    badgeNotifyStatus.className = 'tag';
                 }
             }
 

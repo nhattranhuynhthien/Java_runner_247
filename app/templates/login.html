@@ -1,179 +1,43 @@
 <!DOCTYPE html>
-<html lang="vi" class="dark">
+<html lang="vi">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token|default('') }}">
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230b1120'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='monospace' font-weight='900' font-size='14' fill='%2322d3ee'%3ENR%3C/text%3E%3C/svg%3E">
-    <title>Cổng Xác Thực • NRO CYBER CLOUD 24/7</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600;700&display=swap');
-        
-        * { font-family: 'Plus Jakarta Sans', sans-serif; box-sizing: border-box; }
-        .font-cyber { font-family: 'Orbitron', monospace; }
-        .font-mono { font-family: 'JetBrains Mono', monospace; }
-
-        body {
-            background-color: #030712;
-            background-image: 
-                radial-gradient(at 50% 0%, rgba(6, 182, 212, 0.15) 0px, transparent 55%),
-                radial-gradient(at 100% 100%, rgba(236, 72, 153, 0.12) 0px, transparent 50%),
-                radial-gradient(at 0% 100%, rgba(168, 85, 247, 0.12) 0px, transparent 50%);
-            min-height: 100vh;
-        }
-
-        .cyber-grid {
-            background-size: 32px 32px;
-            background-image: 
-                linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
-        }
-
-        .neon-card {
-            background: rgba(10, 15, 29, 0.82);
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border: 1px solid rgba(6, 182, 212, 0.25);
-            box-shadow: 0 0 35px -5px rgba(6, 182, 212, 0.2), 0 25px 50px -12px rgba(0, 0, 0, 0.7);
-            position: relative;
-        }
-
-        .neon-card::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 2px;
-            background: linear-gradient(90deg, transparent, #06b6d4, #ec4899, #8b5cf6, transparent);
-        }
-
-        .cyber-btn {
-            background: linear-gradient(135deg, #06b6d4 0%, #3b82f6 50%, #8b5cf6 100%);
-            box-shadow: 0 0 20px rgba(6, 182, 212, 0.4);
-            transition: all 0.2s ease;
-        }
-        .cyber-btn:hover {
-            box-shadow: 0 0 30px rgba(6, 182, 212, 0.7);
-            filter: brightness(1.1);
-        }
-        .cyber-btn:active {
-            transform: scale(0.97);
-        }
-
-        @keyframes scanline {
-            0% { transform: translateY(-100%); }
-            100% { transform: translateY(1000%); }
-        }
-        .scanline {
-            position: absolute;
-            top: 0; left: 0; right: 0; height: 12px;
-            background: linear-gradient(to bottom, transparent, rgba(6, 182, 212, 0.15), transparent);
-            animation: scanline 8s linear infinite;
-            pointer-events: none;
-        }
-    </style>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ffb21c'/%3E%3Cg fill='%23c4211d'%3E%3Ccircle cx='11.5' cy='11.5' r='3'/%3E%3Ccircle cx='20.5' cy='11.5' r='3'/%3E%3Ccircle cx='11.5' cy='20.5' r='3'/%3E%3Ccircle cx='20.5' cy='20.5' r='3'/%3E%3C/g%3E%3C/svg%3E">
+    <title>Đăng nhập NRO Cloud</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body class="flex items-center justify-center p-4 cyber-grid relative overflow-hidden selection:bg-cyan-500 selection:text-black">
-
-    <div class="scanline"></div>
-
-    <div class="w-full max-w-sm flex flex-col items-center relative z-10">
-        <!-- Brand / Header -->
-        <div class="flex items-center gap-3 mb-6">
-            <div class="w-12 h-12 rounded-2xl bg-gradient-to-tr from-cyan-500 via-indigo-600 to-fuchsia-500 p-[1.5px] shadow-lg shadow-cyan-500/30">
-                <div class="w-full h-full bg-slate-950 rounded-2xl flex items-center justify-center font-cyber text-lg font-black text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 to-fuchsia-400">
-                    NR
-                </div>
-            </div>
-            <div class="flex flex-col">
-                <div class="flex items-center gap-2">
-                    <span class="font-cyber font-black text-base tracking-wider text-white">NRO CLOUD</span>
-                    <span class="text-[9px] font-mono font-bold uppercase tracking-widest px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 flex items-center gap-1">
-                        <span class="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-ping"></span> CYBER
-                    </span>
-                </div>
-                <span class="text-[10px] text-slate-400 font-mono tracking-wide">PRIVATE RUNNER 24/7 • RGB PRO</span>
-            </div>
-        </div>
-
-        <!-- Security Card -->
-        <div class="w-full neon-card rounded-2xl p-6 flex flex-col gap-5">
-            
-            <div class="flex flex-col items-center text-center gap-1 pb-3 border-b border-white/10">
-                <div class="w-11 h-11 rounded-xl bg-cyan-500/10 border border-cyan-500/25 flex items-center justify-center text-cyan-400 mb-1 text-base shadow-inner">
-                    <i class="fa-solid fa-shield-halved"></i>
-                </div>
-                <h1 class="text-sm font-cyber font-bold text-slate-100 tracking-wide uppercase">Cổng Xác Thực Quản Trị</h1>
-                <p class="text-[11px] text-slate-400 max-w-[270px] leading-relaxed">
-                    Vui lòng xác thực tài khoản quản trị để mở khóa quyền điều khiển game.
-                </p>
-            </div>
-
-            <!-- Error Banner -->
-            <div id="error-banner" class="hidden p-3 rounded-xl bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs flex items-start gap-2 backdrop-blur">
-                <i class="fa-solid fa-triangle-exclamation text-rose-400 mt-0.5"></i>
-                <div class="flex flex-col gap-0.5">
-                    <span id="error-text" class="leading-tight font-medium">Tài khoản hoặc mật khẩu không đúng.</span>
-                    <span id="error-subtext" class="text-[11px] text-rose-400 font-mono"></span>
-                </div>
-            </div>
-
-            <!-- Form -->
-            <form id="login-form" class="flex flex-col gap-3.5">
-                <!-- Username -->
-                <div class="flex flex-col gap-1.5">
-                    <label for="username-input" class="text-xs font-semibold text-slate-300 flex items-center justify-between">
-                        <span class="flex items-center gap-1.5 text-cyan-300">
-                            <i class="fa-solid fa-user-astronaut text-[10px]"></i> Tài Khoản Quản Trị
-                        </span>
-                        <span class="text-[10px] text-slate-500 font-mono">Bắt buộc</span>
-                    </label>
-                    <input type="text" id="username-input" required autofocus autocomplete="username" placeholder="admin"
-                        class="w-full bg-slate-950/80 border border-white/15 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 font-mono transition">
-                </div>
-
-                <!-- Password -->
-                <div class="flex flex-col gap-1.5">
-                    <label for="password-input" class="text-xs font-semibold text-slate-300 flex items-center justify-between">
-                        <span class="flex items-center gap-1.5 text-fuchsia-300">
-                            <i class="fa-solid fa-key text-[10px]"></i> Mật Khẩu
-                        </span>
-                        <span class="text-[10px] text-slate-500 font-mono">Bảo mật</span>
-                    </label>
-                    <div class="relative">
-                        <input type="password" id="password-input" required autocomplete="current-password" placeholder="Nhập mật khẩu..."
-                            class="w-full bg-slate-950/80 border border-white/15 rounded-xl pl-3.5 pr-14 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-fuchsia-400 focus:ring-1 focus:ring-fuchsia-400 font-mono tracking-wider transition">
-                        <button type="button" id="btn-toggle-pass" class="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-900 border border-white/10 font-mono transition">
-                            Hiện
-                        </button>
+<body class="gate">
+    <main class="handset">
+        <form id="login-form">
+            <div class="bezel">
+                <div class="gate-screen">
+                    <div>
+                        <h1>NRO Cloud</h1>
+                        <p class="hint">Đăng nhập để xem và điều khiển game.</p>
                     </div>
+                    <div id="error-banner" class="error hidden" role="alert">
+                        <div id="error-text"></div>
+                        <div id="error-subtext" class="hint"></div>
+                    </div>
+                    <div class="field">
+                        <label for="username-input">Tài khoản quản trị</label>
+                        <input type="text" id="username-input" required autofocus autocomplete="username" placeholder="admin">
+                    </div>
+                    <div class="field">
+                        <label for="password-input">Mật khẩu</label>
+                        <div class="reveal">
+                            <input type="password" id="password-input" required autocomplete="current-password">
+                            <button type="button" id="btn-toggle-pass" class="link">Hiện</button>
+                        </div>
+                    </div>
+                    <p class="hint">Sai 5 lần trong 5 phút sẽ bị tạm khóa.</p>
                 </div>
-
-                <!-- Submit Button -->
-                <button type="submit" id="btn-submit" class="w-full py-2.5 px-4 rounded-xl cyber-btn text-white font-cyber font-bold text-xs tracking-wider transition flex items-center justify-center gap-2 mt-1">
-                    <span id="btn-text">ĐĂNG NHẬP HỆ THỐNG</span>
-                    <div id="btn-spinner" class="hidden w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
-                </button>
-            </form>
-
-            <div class="flex items-center justify-between text-[10px] text-slate-500 pt-2 border-t border-white/5 font-mono">
-                <span class="flex items-center gap-1">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> Server Socket: ONLINE
-                </span>
-                <span id="login-port-info">TLS / HTTP</span>
             </div>
-        </div>
-
-        <!-- Strict Security Note -->
-        <div class="mt-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-center max-w-sm backdrop-blur">
-            <p class="text-[11px] text-amber-300 font-medium leading-relaxed">
-                <i class="fa-solid fa-triangle-exclamation mr-1"></i> Giới hạn <strong>5 lần đăng nhập sai / 5 phút</strong>. Quá số lần hệ thống sẽ tự động khóa để bảo vệ acc.
-            </p>
-        </div>
-    </div>
+            <button type="submit" id="btn-submit" class="gate-submit"><span id="btn-text">Đăng nhập</span></button>
+        </form>
+    </main>
 
     <!-- Script Handling -->
     <script>
@@ -230,7 +94,7 @@
 
                     if (errorBanner) errorBanner.classList.add('hidden');
                     if (btnSubmit) btnSubmit.disabled = true;
-                    if (btnText) btnText.textContent = "ĐANG XÁC THỰC...";
+                    if (btnText) btnText.textContent = "Đang đăng nhập...";
                     if (btnSpinner) btnSpinner.classList.remove('hidden');
 
                     let loginSuccess = false;
@@ -255,7 +119,7 @@
                         const data = await res.json().catch(() => ({}));
                         if (res.ok && data.status === 'ok') {
                             loginSuccess = true;
-                            if (btnText) btnText.textContent = "XÁC THỰC THÀNH CÔNG!";
+                            if (btnText) btnText.textContent = "Đã đăng nhập";
                             if (btnSpinner) btnSpinner.classList.add('hidden');
                             setTimeout(() => {
                                 window.location.replace('/');
@@ -297,7 +161,7 @@
                         if (timeoutId) clearTimeout(timeoutId);
                         if (!loginSuccess) {
                             if (btnSubmit) btnSubmit.disabled = false;
-                            if (btnText) btnText.textContent = "ĐĂNG NHẬP HỆ THỐNG";
+                            if (btnText) btnText.textContent = "Đăng nhập";
                             if (btnSpinner) btnSpinner.classList.add('hidden');
                         }
                     }
