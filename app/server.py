@@ -211,12 +211,15 @@ def _is_download_data_screen(im):
     return sum(1 for pt in dl_pts if _is_orange_btn(im.getpixel(pt))) >= 2
 
 def _trigger_launcher_start():
-    """Khởi chạy MIDlet từ MicroEmulator Launcher ưu tiên qua Bridge (tránh click chuột gây NPE và tránh gửi F2 gây Thoát game)."""
+    """Khởi chạy MIDlet từ MicroEmulator Launcher ưu tiên qua Bridge (tránh click chuột / gửi Return trùng gây NPE)."""
     try:
         res = bridge_call("http://127.0.0.1:28888/api/game/auto_launch", timeout=1.5, retries=1)
-        if res and (res.get("launched") or res.get("midlet_loaded") or res.get("restarting_jvm")):
-            invalidate_screenshot_cache()
-            return True
+        if isinstance(res, dict):
+            if res.get("launched") or res.get("midlet_loaded") or res.get("launch_in_progress") or res.get("restarting_jvm"):
+                invalidate_screenshot_cache()
+                return True
+            # Bridge is online and actively managing Launcher state; do not inject blind X11 Return.
+            return False
     except Exception:
         pass
     if os.name == "posix":
@@ -2588,6 +2591,7 @@ def emulator_ui_watchdog_worker():
     last_dl_click_ts = 0.0
     down_streak = 0
     launcher_stuck_streak = 0
+    white_screen_streak = 0
     bridge_dead_streak = 0
     while True:
         st = None
@@ -2596,6 +2600,7 @@ def emulator_ui_watchdog_worker():
             if not is_emulator_running():
                 down_streak += 1
                 launcher_stuck_streak = 0
+                white_screen_streak = 0
                 bridge_dead_streak = 0
                 if down_streak >= 2 and (now - last_restart_ts > 30.0):
                     last_restart_ts = now
@@ -2618,6 +2623,7 @@ def emulator_ui_watchdog_worker():
                     last_restart_ts = now
                     bridge_dead_streak = 0
                     launcher_stuck_streak = 0
+                    white_screen_streak = 0
                     print("[WATCHDOG] GameBridge không phản hồi kéo dài (nghi lỗi Launcher NPE/treo JVM), đang khởi động lại emulator...")
                     try:
                         restart_emulator(clean_cache=False)
@@ -2629,23 +2635,26 @@ def emulator_ui_watchdog_worker():
             bridge_dead_streak = 0
 
             if st and (st.get("startup_error") or not st.get("midlet_loaded", True)):
+                white_screen_streak = 0
                 if st.get("startup_error"):
-                    print("[WATCHDOG] Phát hiện hộp lỗi 'Unable to start MIDlet', tự động restart emulator ngay...")
-                    last_restart_ts = now
-                    launcher_stuck_streak = 0
-                    try:
-                        restart_emulator(clean_cache=False)
-                        _ensure_boot_autologin_running()
-                    except Exception as re_err:
-                        print(f"[WATCHDOG] Lỗi restart emulator từ startup_error: {re_err}")
+                    if now - last_restart_ts > 15.0:
+                        print("[WATCHDOG] Phát hiện hộp lỗi 'Unable to start MIDlet', tự động restart emulator ngay...")
+                        last_restart_ts = now
+                        launcher_stuck_streak = 0
+                        try:
+                            restart_emulator(clean_cache=False)
+                            _ensure_boot_autologin_running()
+                        except Exception as re_err:
+                            print(f"[WATCHDOG] Lỗi restart emulator từ startup_error: {re_err}")
                     time.sleep(3.0)
                     continue
-                _trigger_launcher_start()
+                if not st.get("launch_in_progress"):
+                    _trigger_launcher_start()
                 launcher_stuck_streak += 1
-                if launcher_stuck_streak >= 4 and (now - last_restart_ts > 30.0):
+                if launcher_stuck_streak >= 15 and (now - last_restart_ts > 45.0):
                     last_restart_ts = now
                     launcher_stuck_streak = 0
-                    print("[WATCHDOG] MIDlet kẹt ở Launcher quá lâu, tự động restart emulator sạch...")
+                    print("[WATCHDOG] MIDlet kẹt ở Launcher quá lâu (>30s), tự động restart emulator sạch...")
                     try:
                         restart_emulator(clean_cache=False)
                         _ensure_boot_autologin_running()
@@ -2654,32 +2663,39 @@ def emulator_ui_watchdog_worker():
                 time.sleep(2.0)
                 continue
 
+            launcher_stuck_streak = 0
             if not st or not st.get("in_game"):
                 im = _grab_game_frame_rgb()
                 if im is not None:
                     try:
-                        # Chỉ tự động qua màn hình Launcher trắng hoặc màn hình 'Vui lòng tải dữ liệu để chơi'
+                        # Khi midlet_loaded=True, khung trắng thoáng qua thường là màn hình splash/loading game;
+                        # chỉ restart nếu màn hình trắng kéo dài >60s mà chưa có danh sách máy chủ.
                         if _is_launcher_screen(im):
-                            launcher_stuck_streak += 1
-                            _trigger_launcher_start()
-                            if launcher_stuck_streak >= 4 and (now - last_restart_ts > 30.0):
-                                last_restart_ts = now
-                                launcher_stuck_streak = 0
-                                print("[WATCHDOG] Phát hiện màn hình Launcher trắng kéo dài, tự động restart emulator...")
-                                try:
-                                    restart_emulator(clean_cache=False)
-                                except Exception as re_err:
-                                    print(f"[WATCHDOG] Lỗi restart emulator từ màn hình trắng: {re_err}")
+                            if not (st and st.get("servers")):
+                                white_screen_streak += 1
+                                if white_screen_streak >= 30 and (now - last_restart_ts > 60.0):
+                                    last_restart_ts = now
+                                    white_screen_streak = 0
+                                    print("[WATCHDOG] Màn hình trắng kéo dài >60s sau khi nạp MIDlet, tự động restart emulator...")
+                                    try:
+                                        restart_emulator(clean_cache=False)
+                                        _ensure_boot_autologin_running()
+                                    except Exception as re_err:
+                                        print(f"[WATCHDOG] Lỗi restart emulator từ màn hình trắng: {re_err}")
+                            else:
+                                white_screen_streak = 0
                         else:
-                            launcher_stuck_streak = 0
-                            if _is_download_data_screen(im) and (now - last_dl_click_ts >= 8.0):
+                            white_screen_streak = 0
+                            if (not (st and st.get("download_in_progress"))
+                                    and _is_download_data_screen(im)
+                                    and (now - last_dl_click_ts >= 15.0)):
                                 last_dl_click_ts = now
                                 print("[WATCHDOG] Phát hiện màn hình 'Vui lòng tải dữ liệu để chơi', tự động bấm Tải dữ liệu...")
                                 _trigger_download_data_click()
                     finally:
                         im.close()
             else:
-                launcher_stuck_streak = 0
+                white_screen_streak = 0
         except Exception:
             pass
         # Adaptive sleep: 2s nếu chưa in_game (theo dõi chặt hơn), 5s nếu đang chơi bình thường
@@ -2687,8 +2703,8 @@ def emulator_ui_watchdog_worker():
 
 def boot_autologin_worker():
     """
-    Tự động đăng nhập và vào map treo sau khi container khởi động lại / tải xong dữ liệu,
-    dựa trên biến môi trường (an toàn, không lưu mật khẩu vào Git hay log):
+    Tự động đăng nhập và duy trì kết nối / vào map treo sau khi container khởi động lại,
+    bảo trì hoặc mất kết nối, dựa trên biến môi trường (không lưu mật khẩu vào Git hay log):
       - NRO_USER, NRO_PASS: tài khoản đăng nhập tự động (bắt buộc để kích hoạt)
       - NRO_SERVER: số thứ tự máy chủ (vd: 7 = Vũ trụ 7)
       - NRO_FARM_MAP: ID map cần treo (vd: 11; bỏ trống nếu chỉ auto-login)
@@ -2727,23 +2743,34 @@ def boot_autologin_worker():
 
     print(f"[BOOT_AUTOLOGIN] Enabled (server={nro_server}, want_farm={want_farm}, map={farm_map}, zone={farm_zone}, mode={farm_mode}).")
 
-    # Wait until bridge + MIDlet + server list are ready
+    # Wait until bridge + MIDlet + server list are ready and keep supervising disconnects 24/7
     ready_since = 0.0
+    dc_since = 0.0
+    farm_armed = False
+    entered_once = False
     attempt = 0
     while True:
-        time.sleep(2.5)
+        time.sleep(10.0 if entered_once and dc_since == 0.0 else 2.5)
         try:
-            st = bridge_call("http://127.0.0.1:28888/api/game/status", timeout=2.0, retries=1)
+            st = bridge_call("http://127.0.0.1:28888/api/game/status", timeout=2.5, retries=1)
         except Exception:
             ready_since = 0.0
+            dc_since = 0.0
             continue
 
-        if not isinstance(st, dict) or not st.get("bridge_online") or not st.get("midlet_loaded"):
+        if (not isinstance(st, dict)
+                or not st.get("bridge_online")
+                or not st.get("midlet_loaded")
+                or st.get("startup_error")
+                or st.get("launch_in_progress")):
             ready_since = 0.0
+            dc_since = 0.0
             continue
 
         if st.get("in_game"):
-            if want_farm and not st.get("autofarm_active"):
+            dc_since = 0.0
+            entered_once = True
+            if want_farm and not farm_armed and not st.get("autofarm_active"):
                 map_str = str(farm_map) if farm_map >= 0 else ""
                 zone_str = str(farm_zone) if farm_zone >= 0 else ""
                 query = (
@@ -2754,27 +2781,42 @@ def boot_autologin_worker():
                 try:
                     res = bridge_call(f"http://127.0.0.1:28888/api/game/auto_farm?{query}", timeout=4.0, retries=2)
                     if isinstance(res, dict) and res.get("status") == "ok":
+                        farm_armed = True
                         print(f"[BOOT_AUTOLOGIN] In-game confirmed; started AutoFarm (map={map_str or 'current'}, zone={zone_str or 'any'}, mode={farm_mode}).")
-                        return
                 except Exception as farm_err:
                     print(f"[BOOT_AUTOLOGIN] AutoFarm trigger retry note: {farm_err}")
                     time.sleep(5.0)
-                    continue
-            else:
-                print("[BOOT_AUTOLOGIN] In-game confirmed; handing off to 24/7 GameBridge Watchdog.")
-                return
+            elif not want_farm and not farm_armed:
+                farm_armed = True
+                print("[BOOT_AUTOLOGIN] In-game confirmed; continuing background disconnect supervision.")
+            continue
+
+        # Do not hijack manual account switching or abort an active resource download
+        if st.get("manual_account_switch") or st.get("download_in_progress"):
+            ready_since = 0.0
+            dc_since = 0.0
+            continue
 
         servers = st.get("servers") or []
         if not servers:
+            ready_since = 0.0
             continue
 
         now = time.time()
-        if ready_since == 0.0:
-            ready_since = now
-            continue
-        # Give GameBridgeAgent watchdog time to auto-click "Tải dữ liệu" and download initial assets
-        if now - ready_since < 12.0:
-            continue
+        if entered_once:
+            # Let GameBridgeAgent's internal watchdog try first for ~40s before forcing env-var login fallback
+            if dc_since == 0.0:
+                dc_since = now
+                continue
+            if now - dc_since < 40.0:
+                continue
+        else:
+            if ready_since == 0.0:
+                ready_since = now
+                continue
+            # Give GameBridgeAgent watchdog time to auto-click "Tải dữ liệu" and download initial assets
+            if now - ready_since < 12.0:
+                continue
 
         attempt += 1
         print(f"[BOOT_AUTOLOGIN] Triggering direct login (attempt #{attempt}, server={nro_server})...")
@@ -2786,6 +2828,8 @@ def boot_autologin_worker():
                 try:
                     st_chk = bridge_call("http://127.0.0.1:28888/api/game/status", timeout=2.0, retries=1)
                     if isinstance(st_chk, dict) and st_chk.get("in_game"):
+                        dc_since = 0.0
+                        entered_once = True
                         break
                 except Exception:
                     pass
@@ -3125,11 +3169,11 @@ def login_via_bridge(username="", password="", server_num=0):
             f"&server={int(server_num or 0)}"
         )
         url = f"http://127.0.0.1:28888/api/game/login?{query}"
-        req = urllib.request.Request(url, data=b"", headers={"User-Agent": "NRO-Server"})
-        with urllib.request.urlopen(req, timeout=2.5) as resp:
-            if resp.status == 200:
-                res = json.loads(resp.read().decode("utf-8"))
-                return isinstance(res, dict) and res.get("status") == "ok"
+        res = bridge_call(url, data=b"", timeout=4.0, retries=2)
+        if isinstance(res, dict) and res.get("status") == "ok":
+            return True
+        if isinstance(res, dict) and res.get("error"):
+            print(f"[DIRECT_LOGIN] Bridge login rejected: {res.get('error')}")
     except Exception as e:
         print(f"[DIRECT_LOGIN] Bridge login fallback note: {e}")
     return False
@@ -3845,7 +3889,15 @@ def get_logs():
     st = get_bridge_status()
     if st and st.get("bridge_online"):
         compact = {
+            "midlet_loaded": st.get("midlet_loaded"),
+            "launch_in_progress": st.get("launch_in_progress"),
+            "startup_error": st.get("startup_error"),
+            "download_in_progress": st.get("download_in_progress"),
             "in_game": st.get("in_game"),
+            "reconnecting": st.get("reconnecting"),
+            "reconnect_attempts": st.get("reconnect_attempts"),
+            "disconnected_sec": st.get("disconnected_sec"),
+            "manual_account_switch": st.get("manual_account_switch"),
             "char_name": st.get("char_name"),
             "server_num": st.get("server_num"),
             "server_name": st.get("server_name"),

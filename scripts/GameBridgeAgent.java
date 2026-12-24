@@ -183,7 +183,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile int lastLoginServer = 0;
     private static volatile long disconnectedSinceMs = 0L;
     private static volatile long lastReconnectAttemptMs = 0L;
+    private static volatile long lastReconnectFailMs = 0L;
     private static volatile int reconnectAttempts = 0;
+    private static volatile boolean everInGame = false;
+    private static volatile boolean manualAccountSwitch = false;
 
     private static class TrashEntry {
         final int id;
@@ -693,34 +696,34 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return textSb.toString().replace('\n', ' ').trim();
     }
 
-    // Safely inspect ALL active DragonBoy dialog singletons on nro.cr and auto-dismiss "Đã có bản cập nhật mới"
-    // by selecting "Không" (never blindly closes unrelated trade/sell/gameplay dialogs).
+    // Safely inspect the ACTIVE DragonBoy dialog (nro.cr.a : nro.bR) and auto-dismiss "Đã có bản cập nhật mới"
+    // by selecting "Không". Never read stale text from the permanent nro.aP singleton or non-dialog screens.
     public static boolean maybeAutoDismissUpdateDialog() {
         long now = System.currentTimeMillis();
         if (now - lastUpdateDismissMs < 4000L) return false;
         try {
             Class<?> clsCr = getGameClass("nro.cr");
             if (clsCr == null) return false;
-            String[] dlgTypes = new String[]{"nro.cR", "nro.aP", "nro.al", "nro.aT"};
-            String[] dlgFields = new String[]{"e", "a", "a", "a"};
-            for (int di = 0; di < dlgTypes.length; di++) {
-                Field fDlg = getTypedFieldByTypeName(clsCr, dlgFields[di], dlgTypes[di]);
-                Object dlg = (fDlg != null) ? fDlg.get(null) : null;
-                if (dlg == null) continue;
-                String txt = extractDialogText(dlg);
-                String lower = txt.toLowerCase(Locale.ROOT);
-                if (lower.contains("cập nhật") || lower.contains("cap nhat") || lower.contains("update")) {
-                    lastUpdateDismissMs = now;
-                    System.out.println("[WATCHDOG] Auto-dismissing update dialog from " + dlgTypes[di] + " ('Không'): " + txt);
-                    Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
-                    if (mcL != null) mcL.invoke(null);
-                    Thread.sleep(150);
+            Field fCurDlg = getTypedFieldByTypeName(clsCr, "a", "nro.bR");
+            Object dlg = (fCurDlg != null) ? fCurDlg.get(null) : null;
+            if (dlg == null) return false;
+
+            String txt = extractDialogText(dlg);
+            String lower = txt.toLowerCase(Locale.ROOT);
+            if (lower.contains("cập nhật") || lower.contains("cap nhat") || lower.contains("update")) {
+                lastUpdateDismissMs = now;
+                System.out.println("[WATCHDOG] Auto-dismissing active update dialog ('Không'): " + txt);
+                Method mcL = getTypedMethod(clsCr, "cL", true, void.class);
+                if (mcL != null) mcL.invoke(null);
+                Thread.sleep(150);
+                // Only send fallback click on "Không" if the active dialog is genuinely still open
+                if (fCurDlg.get(null) != null) {
                     dispatchPointerEvent(162, 318, "pointerPressed");
                     Thread.sleep(80);
                     dispatchPointerEvent(162, 318, "pointerReleased");
-                    repaintDisplay();
-                    return true;
                 }
+                repaintDisplay();
+                return true;
             }
         } catch (Throwable ignored) {}
         return false;
@@ -815,6 +818,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     }
 
     private static volatile long lastLaunchAttemptMs = 0L;
+    private static volatile long firstLauncherSeenMs = 0L;
+    private static volatile long launchInProgressSinceMs = 0L;
+    private static final AtomicBoolean launchInProgress = new AtomicBoolean(false);
     private static volatile int launchAttempts = 0;
     private static volatile boolean startupErrorDetected = false;
 
@@ -827,17 +833,24 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     return true;
                 }
             }
+            String text = null;
             if (comp instanceof javax.swing.JLabel) {
-                String t = ((javax.swing.JLabel) comp).getText();
-                if (t != null) {
-                    String low = t.toLowerCase(Locale.ROOT);
-                    if (low.contains("unable to start") || low.contains("nullpointerexception")) return true;
-                }
+                text = ((javax.swing.JLabel) comp).getText();
+            } else if (comp instanceof java.awt.Label) {
+                text = ((java.awt.Label) comp).getText();
             } else if (comp instanceof javax.swing.text.JTextComponent) {
-                String t = ((javax.swing.text.JTextComponent) comp).getText();
-                if (t != null) {
-                    String low = t.toLowerCase(Locale.ROOT);
-                    if (low.contains("unable to start") || low.contains("nro.hero68.startapp")) return true;
+                text = ((javax.swing.text.JTextComponent) comp).getText();
+            } else if (comp instanceof java.awt.TextComponent) {
+                text = ((java.awt.TextComponent) comp).getText();
+            }
+            if (text != null) {
+                String low = text.toLowerCase(Locale.ROOT);
+                if (low.contains("unable to start") ||
+                    low.contains("nullpointerexception") ||
+                    low.contains("nro.hero68.startapp") ||
+                    low.contains("classnotfoundexception") ||
+                    low.contains("noclassdeffounderror")) {
+                    return true;
                 }
             }
             if (comp instanceof Container) {
@@ -869,11 +882,24 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     public static synchronized boolean autoLaunchMidletIfNeeded() {
         try {
             if (hasSwingStartupErrorDialog()) {
+                launchInProgress.set(false);
                 System.out.println("[BRIDGE] Detected modal 'Unable to start MIDlet' dialog; triggering clean JVM restart...");
                 scheduleCleanJvmRestart();
                 return false;
             }
-            if (isMidletLoaded()) return true;
+            if (isMidletLoaded()) {
+                launchInProgress.set(false);
+                firstLauncherSeenMs = 0L;
+                return true;
+            }
+            long now = System.currentTimeMillis();
+            if (launchInProgress.get()) {
+                if (now - launchInProgressSinceMs < 15000L) {
+                    return false;
+                }
+                System.out.println("[BRIDGE] Previous EDT initMIDlet attempt exceeded 15s; clearing in-progress guard.");
+                launchInProgress.set(false);
+            }
             if (!isDeviceReady()) return false;
             // Ensure at least one showing AWT/Swing window exists before calling initMIDlet(true)
             boolean anyWindowShowing = false;
@@ -888,20 +914,31 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             } catch (Throwable ignored) {}
             if (!anyWindowShowing) return false;
 
-            long now = System.currentTimeMillis();
-            if (now - lastLaunchAttemptMs < 3500L) return false;
+            if (lastLaunchAttemptMs > 0L && (now - lastLaunchAttemptMs < 8000L)) return false;
 
-            Class<?> mbCls = Class.forName("org.microemu.MIDletBridge", false, ClassLoader.getSystemClassLoader());
-            Method mGetCur = mbCls.getMethod("getCurrentMIDlet");
+            final Class<?> mbCls = Class.forName("org.microemu.MIDletBridge", false, ClassLoader.getSystemClassLoader());
+            final Method mGetCur = mbCls.getMethod("getCurrentMIDlet");
+            Method mGetCtx = mbCls.getMethod("getMIDletContext");
+            if (mGetCtx.invoke(null) == null) return false;
+
             Object cur = mGetCur.invoke(null);
             if (cur != null && cur.getClass().getName().endsWith("Launcher")) {
                 // DragonBoy static singletons (nro.cr/nro.br/nro.hero68) cannot be cleanly re-initialized
                 // inside MicroEmulator's reused MIDletClassLoader after notifyDestroyed(); trigger a clean JVM restart.
-                if (everLoadedMidlet || launchAttempts >= 2) {
+                if (everLoadedMidlet || launchAttempts >= 3) {
                     lastLaunchAttemptMs = now;
                     cachedClassLoader = null;
-                    System.out.println("[BRIDGE] Launcher Start screen stuck/post-session (attempts=" + launchAttempts + "); restarting JVM cleanly...");
+                    System.out.println("[BRIDGE] Launcher Start screen stuck/post-session (attempts=" + launchAttempts + ", everLoaded=" + everLoadedMidlet + "); restarting JVM cleanly...");
                     scheduleCleanJvmRestart();
+                    return false;
+                }
+
+                // Wait briefly after Launcher first appears so Main.main() finishes initializing Swing/Device state
+                if (firstLauncherSeenMs == 0L) {
+                    firstLauncherSeenMs = now;
+                    return false;
+                }
+                if (now - firstLauncherSeenMs < 1500L) {
                     return false;
                 }
 
@@ -929,33 +966,53 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 final Object common = fCommon.get(cur);
                 if (common == null) return false;
 
-                // Clear midletClassOrUrl once Launcher menuList & entry are populated so initMIDlet(true) starts the MIDlet directly without re-opening the JAR
-                try {
-                    Field fUrl = getTypedField(common.getClass(), "midletClassOrUrl", String.class);
-                    if (fUrl != null && fUrl.get(common) != null) {
-                        fUrl.set(common, null);
-                    }
-                } catch (Throwable ignored) {}
-
-                cachedClassLoader = null;
-                lastLaunchAttemptMs = now;
-                launchAttempts++;
                 Class<?> commonIface = Class.forName("org.microemu.app.CommonInterface", false, ClassLoader.getSystemClassLoader());
                 final Method mInit = commonIface.getMethod("initMIDlet", boolean.class);
+                if (!launchInProgress.compareAndSet(false, true)) {
+                    return false;
+                }
+                launchInProgressSinceMs = now;
+                lastLaunchAttemptMs = now;
+
                 // Dispatch initMIDlet(true) on the Swing EDT instead of arbitrary HTTP worker threads
                 // to prevent MIDletBridge/Display NullPointerExceptions during nro.hero68.startApp() -> nro.br.a().
-                javax.swing.SwingUtilities.invokeLater(new Runnable() {
-                    public void run() {
-                        try {
-                            mInit.invoke(common, Boolean.TRUE);
-                            System.out.println("[BRIDGE] Auto-launched MIDlet from MicroEmulator Launcher on EDT!");
-                        } catch (Throwable invokeErr) {
-                            startupErrorDetected = true;
-                            System.out.println("[BRIDGE] EDT initMIDlet failed; restarting JVM cleanly: " + invokeErr);
-                            scheduleCleanJvmRestart();
+                // Re-verify Launcher state and clear midletClassOrUrl strictly on the EDT right before launching.
+                try {
+                    javax.swing.SwingUtilities.invokeLater(new Runnable() {
+                        public void run() {
+                            try {
+                                if (isMidletLoaded() || hasSwingStartupErrorDialog() || jvmRestartScheduled.get()) {
+                                    return;
+                                }
+                                Object curNow = mGetCur.invoke(null);
+                                if (curNow == null || !curNow.getClass().getName().endsWith("Launcher")) {
+                                    return;
+                                }
+                                Method mGetEntryNow = curNow.getClass().getMethod("getSelectedMidletEntry");
+                                if (mGetEntryNow.invoke(curNow) == null) {
+                                    return;
+                                }
+                                Field fUrl = getTypedField(common.getClass(), "midletClassOrUrl", String.class);
+                                if (fUrl != null && fUrl.get(common) != null) {
+                                    fUrl.set(common, null);
+                                }
+                                cachedClassLoader = null;
+                                launchAttempts++;
+                                mInit.invoke(common, Boolean.TRUE);
+                                System.out.println("[BRIDGE] Auto-launched MIDlet from MicroEmulator Launcher on EDT (attempt #" + launchAttempts + ")!");
+                            } catch (Throwable invokeErr) {
+                                startupErrorDetected = true;
+                                System.out.println("[BRIDGE] EDT initMIDlet failed; restarting JVM cleanly: " + invokeErr);
+                                scheduleCleanJvmRestart();
+                            } finally {
+                                launchInProgress.set(false);
+                            }
                         }
-                    }
-                });
+                    });
+                } catch (Throwable schedErr) {
+                    launchInProgress.set(false);
+                    throw schedErr;
+                }
                 return true;
             }
         } catch (Throwable t) {
@@ -1615,6 +1672,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             if (tfPass != null) fFocus.setBoolean(tfPass, false);
                         }
                     }
+                    manualAccountSwitch = true;
                     repaintDisplay();
                     return true;
                 }
@@ -2535,6 +2593,54 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         }
     }
 
+    private static void resetSessionConnectBackoff() {
+        try {
+            Class<?> clsAn = getGameClass("nro.an");
+            if (clsAn == null) return;
+            Method mB = getTypedMethodByReturnName(clsAn, "b", true, "nro.an");
+            Object sess = (mB != null) ? mB.invoke(null) : null;
+            if (sess != null) {
+                Field fAe = getTypedField(clsAn, "ae", long.class);
+                if (fAe != null) fAe.setLong(sess, 0L);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static boolean isSessionConnected() {
+        try {
+            Class<?> clsAn = getGameClass("nro.an");
+            if (clsAn == null) return false;
+            Method mB = getTypedMethodByReturnName(clsAn, "b", true, "nro.an");
+            Object sess = (mB != null) ? mB.invoke(null) : null;
+            if (sess != null) {
+                Method mI = getTypedMethod(clsAn, "i", false, boolean.class);
+                if (mI != null) return Boolean.TRUE.equals(mI.invoke(sess));
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean hasSavedRmsCredentials() {
+        try {
+            Class<?> clsAg = getGameClass("nro.ag");
+            if (clsAg == null) return false;
+            Method mLoadStr = getTypedMethod(clsAg, "d", true, String.class, String.class);
+            if (mLoadStr == null) return false;
+            Object accObj = mLoadStr.invoke(null, "acc");
+            Object passObj = mLoadStr.invoke(null, "pass");
+            String acc = (accObj != null) ? String.valueOf(accObj).trim() : "";
+            String pass = (passObj != null) ? String.valueOf(passObj).trim() : "";
+            return !acc.isEmpty() && !pass.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isDownloadGraceActive() {
+        long dl = lastDownloadClickMs;
+        return dl > 0L && (System.currentTimeMillis() - dl < 35000L);
+    }
+
     // Direct JVM Login & Server Switch (No emulator restart required)
     public static boolean directLogin(final String username, final String password, final int serverNum) {
         lastLoginError = "";
@@ -2580,6 +2686,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             if (saveInt != null) {
                 saveInt.invoke(null, "check", 1);
             }
+            manualAccountSwitch = false;
 
             // 3. Spawn asynchronous worker inside JVM to disconnect old session, connect new server, and trigger LoginScr login
             synchronized (loginLock) {
@@ -2616,6 +2723,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 Method mH = getTypedMethod(clsE, "h", true, void.class);
                 if (mH != null) mH.invoke(null);
             }
+            // Clear nro.an.ae reconnect timestamp so nro.an.d() never silently drops the reconnect
+            resetSessionConnectBackoff();
             Thread.sleep(350);
             if (Thread.currentThread().isInterrupted()) return;
 
@@ -2625,8 +2734,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     System.out.println("[BRIDGE] DirectLogin-Worker aborted: " + lastLoginError);
                     return;
                 }
-                Thread.sleep(200);
-                if (Thread.currentThread().isInterrupted()) return;
+                // Wait briefly (up to 1s) for TCP connection before triggering LoginScr.hS()
+                for (int wi = 0; wi < 10; wi++) {
+                    Thread.sleep(100);
+                    if (Thread.currentThread().isInterrupted()) return;
+                    if (isSessionConnected()) break;
+                }
             }
 
             // Populate LoginScr TFields (e=user, b=pass) using type-safe reflection
@@ -2660,7 +2773,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             // Trigger LoginScr.cR() + LoginScr.hS() via nro.e.j()
             Method mJ = (clsE != null) ? getTypedMethod(clsE, "j", true, void.class) : null;
             if (mJ != null) mJ.invoke(null);
-            System.out.println("[BRIDGE] Direct JVM Login triggered for user=" + cleanUser + ", server=" + serverNum);
+            System.out.println("[BRIDGE] Direct JVM Login triggered for user=" + (cleanUser != null && !cleanUser.isEmpty() ? cleanUser : "<saved_rms>") + ", server=" + serverNum);
 
             // Wait up to 12s for server handshake / resource download to complete before retrying login.
             // Retrying at 4.5s interrupts in-progress cmd -28/-77/-93 packets on cold server switches!
@@ -2673,22 +2786,22 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 }
             }
             // Only retry if the socket session is no longer connected
-            boolean stillConnected = false;
-            try {
-                Class<?> clsAn = getGameClass("nro.an");
-                if (clsAn != null) {
-                    Method mB = getTypedMethodByReturnName(clsAn, "b", true, "nro.an");
-                    Object sess = (mB != null) ? mB.invoke(null) : null;
-                    if (sess != null) {
-                        Method mI = getTypedMethod(clsAn, "i", false, boolean.class);
-                        if (mI != null) stillConnected = Boolean.TRUE.equals(mI.invoke(sess));
-                    }
-                }
-            } catch (Throwable ignored) {}
+            boolean stillConnected = isSessionConnected();
             if (!Thread.currentThread().isInterrupted() && !stillConnected && mJ != null) {
                 System.out.println("[BRIDGE] DirectLogin-Worker: session disconnected after 12s, retrying login once...");
+                if (clsE != null) {
+                    Method mH = getTypedMethod(clsE, "h", true, void.class);
+                    if (mH != null) mH.invoke(null);
+                }
+                resetSessionConnectBackoff();
+                Thread.sleep(250);
                 if (serverNum > 0) {
                     applySelectedServer(serverNum, true, true);
+                    for (int wi = 0; wi < 8; wi++) {
+                        Thread.sleep(100);
+                        if (Thread.currentThread().isInterrupted()) return;
+                        if (isSessionConnected()) break;
+                    }
                 }
                 mJ.invoke(null);
             }
@@ -4705,10 +4818,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static void runWatchdogLoop() {
         System.out.println("[BRIDGE] 24/7 Auto-Reconnect & AutoFarm Watchdog started.");
         // Fast initial check to auto-start MIDlet from MicroEmulator Launcher as soon as it loads
-        for (int bootStep = 0; bootStep < 12 && running; bootStep++) {
+        for (int bootStep = 0; bootStep < 15 && running; bootStep++) {
             try {
                 Thread.sleep(900);
-                if (autoLaunchMidletIfNeeded()) {
+                if (autoLaunchMidletIfNeeded() && isMidletLoaded()) {
                     break;
                 }
             } catch (Throwable ignored) {}
@@ -4758,22 +4871,38 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 // Auto-dismiss "Đã có bản cập nhật mới" popup (click "Không") safely
                 maybeAutoDismissUpdateDialog();
 
-                // Check current status so we can auto-click "Tải dữ liệu" even before login/AutoFarm starts
+                // Check current status so we can auto-click "Tải dữ liệu" and auto-reconnect even before AutoFarm starts
                 Map<String, Object> st = getStatus();
                 boolean inGame = Boolean.TRUE.equals(st.get("in_game"));
                 if (!inGame) {
                     if (maybeAutoClickDownloadDataScreen()) {
+                        disconnectedSinceMs = 0L;
                         continue;
                     }
+                    // Never disconnect an active resource download triggered by "Tải dữ liệu"
+                    if (isDownloadGraceActive()) {
+                        disconnectedSinceMs = 0L;
+                        continue;
+                    }
+                } else {
+                    everInGame = true;
+                    manualAccountSwitch = false;
+                    lastDownloadClickMs = 0L;
                 }
 
-                if (!autoFarmActive) continue;
-
-                // If an explicit farmThread is currently executing travel/setup, let it finish
-                Thread currentFarm = farmThread;
-                if (currentFarm != null && currentFarm.isAlive()) continue;
+                // If an explicit farmThread is currently executing travel/setup while AutoFarm is active, let it finish
+                if (autoFarmActive) {
+                    Thread currentFarm = farmThread;
+                    if (currentFarm != null && currentFarm.isAlive()) continue;
+                }
 
                 if (!inGame) {
+                    String uMem = lastLoginUser;
+                    String pMem = lastLoginPass;
+                    boolean hasMemCreds = (uMem != null && !uMem.isEmpty() && pMem != null && !pMem.isEmpty());
+                    boolean shouldReconnect = !manualAccountSwitch && (autoFarmActive || everInGame || hasMemCreds);
+                    if (!shouldReconnect) continue;
+
                     // Keep built-in Auto-Login (nro.e.c) and Save-Zone (nro.e.d) active while disconnected
                     // WITHOUT calling ensureModControllerInitialized() / nro.F.a() before GameScr is ready.
                     try {
@@ -4797,28 +4926,42 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         System.out.println("[WATCHDOG] Detected disconnect / maintenance screen. Waiting before auto-reconnect...");
                     }
                     long dcElapsedMs = nowDc - disconnectedSinceMs;
-                    if (dcElapsedMs < 12000L) {
+                    // On cold boot without in-memory creds, give boot_autologin_worker (env vars) time to login first
+                    long initialWaitMs = (!everInGame && !hasMemCreds) ? 18000L : 12000L;
+                    if (dcElapsedMs < initialWaitMs) {
+                        continue;
+                    }
+                    if (!hasMemCreds && !hasSavedRmsCredentials()) {
+                        continue;
+                    }
+                    Object serversObj = st.get("servers");
+                    boolean serversReady = (serversObj instanceof Collection) && !((Collection<?>) serversObj).isEmpty();
+                    if (!serversReady) {
+                        continue;
+                    }
+                    if (lastReconnectFailMs > 0L && (nowDc - lastReconnectFailMs < 5000L)) {
                         continue;
                     }
                     long retryCooldownMs = (reconnectAttempts < 3) ? 25000L : 60000L;
                     if (lastReconnectAttemptMs == 0L || (nowDc - lastReconnectAttemptMs >= retryCooldownMs)) {
-                        lastReconnectAttemptMs = nowDc;
-                        reconnectAttempts++;
                         int targetSv = lastLoginServer;
                         if (targetSv <= 0 && (st.get("server_num") instanceof Number)) {
                             targetSv = ((Number) st.get("server_num")).intValue();
                         }
                         dismissDialog();
-                        String uMem = lastLoginUser;
-                        String pMem = lastLoginPass;
-                        boolean hasMemCreds = (uMem != null && !uMem.isEmpty() && pMem != null && !pMem.isEmpty());
-                        System.out.println("[WATCHDOG] Auto-reconnecting after maintenance/disconnect (attempt #" + reconnectAttempts +
+                        int nextAttempt = reconnectAttempts + 1;
+                        System.out.println("[WATCHDOG] Auto-reconnecting after maintenance/disconnect (attempt #" + nextAttempt +
                                            ", offline=" + (dcElapsedMs / 1000L) + "s, server=" + targetSv +
                                            ", mode=" + (hasMemCreds ? "memory_creds" : "saved_rms") + ")...");
-                        if (hasMemCreds) {
-                            directLogin(uMem, pMem, targetSv);
+                        boolean started = hasMemCreds
+                            ? directLogin(uMem, pMem, targetSv)
+                            : directLogin("", "", targetSv);
+                        if (started) {
+                            lastReconnectAttemptMs = nowDc;
+                            lastReconnectFailMs = 0L;
+                            reconnectAttempts = nextAttempt;
                         } else {
-                            directLogin("", "", targetSv);
+                            lastReconnectFailMs = nowDc;
                         }
                     }
                     continue;
@@ -4829,8 +4972,11 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     System.out.println("[WATCHDOG] Reconnected to game successfully (was offline " + downSec + "s, attempts=" + reconnectAttempts + ").");
                     disconnectedSinceMs = 0L;
                     lastReconnectAttemptMs = 0L;
+                    lastReconnectFailMs = 0L;
                     reconnectAttempts = 0;
                 }
+
+                if (!autoFarmActive) continue;
 
                 // Persist active server number whenever in-game so restart + maintenance reconnect hits the exact server
                 if (st.get("server_num") instanceof Number) {
@@ -5065,11 +5211,14 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         status.put("autofarm_zone", autoFarmZone);
         status.put("autofarm_mode", autoFarmMode);
         long dcSince = disconnectedSinceMs;
-        status.put("reconnecting", autoFarmActive && dcSince > 0L);
+        status.put("reconnecting", (autoFarmActive || everInGame) && !manualAccountSwitch && dcSince > 0L);
         status.put("reconnect_attempts", reconnectAttempts);
         status.put("disconnected_sec", (dcSince > 0L) ? Math.max(0L, (System.currentTimeMillis() - dcSince) / 1000L) : 0L);
         status.put("lcdui_open", isMidletLoaded() && getNonCanvasLcduiContext() != null);
         status.put("startup_error", startupErrorDetected || hasSwingStartupErrorDialog());
+        status.put("launch_in_progress", launchInProgress.get());
+        status.put("download_in_progress", isDownloadGraceActive());
+        status.put("manual_account_switch", manualAccountSwitch);
 
         // Expose active server selection & live server list from nro.ak / nro.hero68
         try {
@@ -5784,7 +5933,11 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         jsonResp = toJson(getStatus());
                     } else if (path.equals("/api/game/auto_launch")) {
                         boolean ok = autoLaunchMidletIfNeeded();
-                        jsonResp = "{\"status\": \"ok\", \"midlet_loaded\": " + ok + ", \"restarting_jvm\": " + jvmRestartScheduled.get() + "}";
+                        jsonResp = "{\"status\": \"ok\", \"midlet_loaded\": " + isMidletLoaded() +
+                                   ", \"launched\": " + ok +
+                                   ", \"launch_in_progress\": " + launchInProgress.get() +
+                                   ", \"startup_error\": " + (startupErrorDetected || hasSwingStartupErrorDialog()) +
+                                   ", \"restarting_jvm\": " + jvmRestartScheduled.get() + "}";
                     } else if (path.equals("/api/game/input_key")) {
                         String k = params.get("key");
                         boolean ok = sendKey(k);

@@ -104,7 +104,7 @@ if [ -f "$JAR_FILE" ]; then
     (
         set +e
         sleep 2
-        for i in $(seq 1 35); do
+        for i in $(seq 1 45); do
             kill -0 "$EMU_PID" 2>/dev/null || break
             sleep 1
             kill -0 "$EMU_PID" 2>/dev/null || break
@@ -114,14 +114,18 @@ if [ -f "$JAR_FILE" ]; then
                 break
             fi
 
-            LAUNCH_JSON="$(curl -s -m 1 http://127.0.0.1:28888/api/game/auto_launch 2>/dev/null || true)"
-            if printf '%s' "$LAUNCH_JSON" | grep -Eq '"midlet_loaded"[[:space:]]*:[[:space:]]*true'; then
-                break
+            if [ -n "$STATUS_JSON" ]; then
+                # Let GameBridgeAgent handle EDT launch cleanly; never spam Return while bridge is online.
+                if printf '%s' "$STATUS_JSON" | grep -Eq '"launch_in_progress"[[:space:]]*:[[:space:]]*true'; then
+                    continue
+                fi
+                curl -s -m 1 http://127.0.0.1:28888/api/game/auto_launch >/dev/null 2>&1 || true
+                continue
             fi
 
             # Only fall back to X11 Return if GameBridgeAgent HTTP API is completely unreachable.
             # Never send F2 (Right Softkey) blindly because in DragonBoy F2 triggers Exit (notifyDestroyed).
-            if [ -z "$STATUS_JSON" ] && [ "$i" -ge 10 ] && command -v xdotool >/dev/null 2>&1; then
+            if [ "$i" -ge 15 ] && command -v xdotool >/dev/null 2>&1; then
                 WID="$(DISPLAY=:1 xdotool search --onlyvisible --name "MicroEmulator" 2>/dev/null | tail -n 1)"
                 if [ -z "$WID" ]; then
                     WID="$(DISPLAY=:1 xdotool search --onlyvisible --class "org-microemu-app-Main" 2>/dev/null | tail -n 1)"
@@ -139,9 +143,10 @@ if [ -f "$JAR_FILE" ]; then
     if [ "${HIDE_MOD_BUTTONS:-1}" = "1" ] && command -v python3 >/dev/null 2>&1; then
         PATCHED_JAR="/tmp/nro_run.jar"
         if python3 - "$JAR_FILE" "$PATCHED_JAR" <<'PYEOF'
-import struct, sys, zipfile, zlib
+import os, struct, sys, zipfile, zlib
 
 src, dst = sys.argv[1], sys.argv[2]
+tmp_dst = f"{dst}.{os.getpid()}.tmp"
 def make_chunk(chunk_type, data):
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", zlib.crc32(chunk_type + data) & 0xFFFFFFFF)
 
@@ -156,19 +161,29 @@ targets = {
     "x1/button/btn_Z.png",
 }
 replaced = 0
-with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(dst, "w") as zout:
-    for info in zin.infolist():
-        out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
-        out_info.compress_type = info.compress_type
-        out_info.external_attr = info.external_attr
-        if info.filename in targets:
-            data = transparent_png
-            replaced += 1
-        else:
-            data = zin.read(info.filename)
-        zout.writestr(out_info, data)
-if replaced == 0:
-    sys.exit(2)
+try:
+    with zipfile.ZipFile(src, "r") as zin, zipfile.ZipFile(tmp_dst, "w") as zout:
+        for info in zin.infolist():
+            out_info = zipfile.ZipInfo(info.filename, date_time=info.date_time)
+            out_info.compress_type = info.compress_type
+            out_info.external_attr = info.external_attr
+            if info.filename in targets:
+                data = transparent_png
+                replaced += 1
+            else:
+                data = zin.read(info.filename)
+            zout.writestr(out_info, data)
+    if replaced == 0:
+        os.unlink(tmp_dst)
+        sys.exit(2)
+    os.replace(tmp_dst, dst)
+except Exception:
+    if os.path.exists(tmp_dst):
+        try:
+            os.unlink(tmp_dst)
+        except OSError:
+            pass
+    raise
 print(f"[EMU] Hidden {replaced} floating shortcut button icon(s) -> {dst}")
 PYEOF
         then
