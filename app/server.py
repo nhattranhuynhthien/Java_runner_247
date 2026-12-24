@@ -411,6 +411,12 @@ def is_session_authenticated():
         return False
     return hmac.compare_digest(sess_ver, cur_ver)
 
+def _safe_str_equal(a, b):
+    """So sánh hằng thời gian; mã hóa UTF-8 vì compare_digest ném TypeError với chuỗi ngoài ASCII."""
+    return hmac.compare_digest(
+        str(a).encode("utf-8", "surrogatepass"), str(b).encode("utf-8", "surrogatepass")
+    )
+
 def get_csrf_token():
     tok = session.get("csrf_token")
     if not isinstance(tok, str) or len(tok) < 32:
@@ -435,7 +441,7 @@ def verify_credentials(candidate_user, candidate_pass):
     # If ADMIN_PASSWORD is set in environment
     configured_password = os.environ.get("ADMIN_PASSWORD", "").strip()
     if configured_password:
-        return hmac.compare_digest(cand_pass, configured_password)
+        return _safe_str_equal(cand_pass, configured_password)
 
     # No valid credentials configured — deny access to prevent unauthorized login
     return False
@@ -569,7 +575,7 @@ def _validate_ws_request():
     if sess_auth:
         provided_csrf = str(request.args.get("csrf") or "")
         expected_csrf = str(session.get("csrf_token") or "")
-        if not provided_csrf or not expected_csrf or not hmac.compare_digest(provided_csrf, expected_csrf):
+        if not provided_csrf or not expected_csrf or not _safe_str_equal(provided_csrf, expected_csrf):
             return jsonify({"error": "Invalid CSRF token."}), 403
     return None
 
@@ -595,7 +601,7 @@ def csrf_protect():
             provided_csrf = request.form.get("csrf_token")
         if provided_csrf is not None:
             expected_csrf = str(session.get("csrf_token") or "")
-            if not expected_csrf or not hmac.compare_digest(str(provided_csrf), expected_csrf):
+            if not expected_csrf or not _safe_str_equal(provided_csrf, expected_csrf):
                 return jsonify({"error": "Invalid CSRF token."}), 403
 
     return None
@@ -2807,6 +2813,22 @@ def emulator_ui_watchdog_worker():
         # Adaptive sleep: 2s nếu chưa in_game (theo dõi chặt hơn), 5s nếu đang chơi bình thường
         time.sleep(2.0 if not (st and st.get("in_game")) else 5.0)
 
+# Bật khi người dùng tự chọn tài khoản/máy chủ trên web, để auto-login không ghi đè bằng NRO_USER/NRO_SERVER
+_user_session_override = threading.Event()
+
+def _resolve_autologin_target(st, entered_once, env_user, env_pass, env_server):
+    """
+    Lần vào game đầu tiên dùng tài khoản từ biến môi trường. Sau đó (hoặc khi người dùng đã tự chọn tài khoản)
+    dùng phiên game đang lưu trong RMS: user/pass rỗng nghĩa là JVM tự lấy tài khoản đăng nhập gần nhất.
+    """
+    if (entered_once or _user_session_override.is_set()) and read_rms_saved_info()["has_saved"]:
+        try:
+            live_server = int(st.get("server_num") or 0)
+        except (ValueError, TypeError):
+            live_server = 0
+        return "", "", live_server if live_server > 0 else env_server
+    return env_user, env_pass, env_server
+
 def boot_autologin_worker():
     """
     Tự động đăng nhập và duy trì kết nối / vào map treo sau khi container khởi động lại,
@@ -2934,8 +2956,12 @@ def boot_autologin_worker():
                 continue
 
         attempt += 1
-        print(f"[BOOT_AUTOLOGIN] Triggering direct login (attempt #{attempt}, server={nro_server})...")
-        ok = login_via_bridge(nro_user, nro_pass, nro_server)
+        login_user, login_pass, login_server = _resolve_autologin_target(
+            st, entered_once, nro_user, nro_pass, nro_server
+        )
+        source = "env" if login_user else "saved_session"
+        print(f"[BOOT_AUTOLOGIN] Triggering direct login (attempt #{attempt}, server={login_server}, source={source})...")
+        ok = login_via_bridge(login_user, login_pass, login_server)
         if ok:
             # Wait up to 25s for login handshake & resource load to enter game
             for _ in range(10):
@@ -3317,6 +3343,7 @@ def handle_select_server():
                 _atomic_write_bytes(sv_path, sv_bytes, prefix="vjsv-")
             except Exception:
                 pass
+        _user_session_override.set()
 
         # 2. Ưu tiên đổi máy chủ & kết nối lại trực tiếp trong JVM (0s downtime, không dùng xdotool tránh xung đột)
         if login_via_bridge("", "", server_num):
@@ -3357,6 +3384,7 @@ def handle_quick_login():
     try:
         # 1. Ghi trực tiếp thông tin vào RMS trên đĩa để lưu bền vững
         write_rms_account(username, password, server_num)
+        _user_session_override.set()
 
         # 2. Ưu tiên đăng nhập trực tiếp trong bộ nhớ JVM (không cần restart emulator, tránh xdotool click nhầm nút Hủy)
         if not force_restart and login_via_bridge(username, password, server_num):

@@ -200,6 +200,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile String lastLoginError = "";
     private static volatile String lastLoginUser = ""; // in-memory only; never persisted or logged
     private static volatile String lastLoginPass = ""; // in-memory only; never persisted or logged
+    private static String lastWatchdogErrorMsg = ""; // watchdog thread only
+    private static long lastWatchdogErrorMs = 0L;
     private static volatile int lastLoginServer = 0;
     private static volatile long disconnectedSinceMs = 0L;
     private static volatile long lastReconnectAttemptMs = 0L;
@@ -3138,6 +3140,37 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             }
         } catch (Throwable ignored) {}
         return false;
+    }
+
+    // Account name last saved by the game itself (updated by in-game logins as well as directLogin).
+    private static String readSavedRmsAccount() {
+        try {
+            Class<?> clsAg = getGameClass("nro.ag");
+            Method mLoadStr = (clsAg != null) ? getTypedMethod(clsAg, "d", true, String.class, String.class) : null;
+            Object accObj = (mLoadStr != null) ? mLoadStr.invoke(null, "acc") : null;
+            return (accObj != null) ? String.valueOf(accObj).trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    // Log watchdog failures without flooding: the same error is printed at most once per minute.
+    private static void logWatchdogError(Throwable t) {
+        Throwable cause = t;
+        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+        StackTraceElement[] trace = cause.getStackTrace();
+        String msg = cause + ((trace != null && trace.length > 0) ? " at " + trace[0] : "");
+        for (int i = 0; trace != null && i < trace.length; i++) {
+            if ("runWatchdogLoop".equals(trace[i].getMethodName())) {
+                msg += " (watchdog line " + trace[i].getLineNumber() + ")";
+                break;
+            }
+        }
+        long now = System.currentTimeMillis();
+        if (msg.equals(lastWatchdogErrorMsg) && now - lastWatchdogErrorMs < 60000L) return;
+        lastWatchdogErrorMsg = msg;
+        lastWatchdogErrorMs = now;
+        System.out.println("[WATCHDOG] Loop error: " + msg);
     }
 
     private static boolean hasSavedRmsCredentials() {
@@ -6402,6 +6435,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             targetSv = ((Number) st.get("server_num")).intValue();
                         }
                         dismissDialog();
+                        // If the user logged into another account in-game, reconnect that one, not the remembered one
+                        if (hasMemCreds) {
+                            String savedAcc = readSavedRmsAccount();
+                            if (!savedAcc.isEmpty() && !savedAcc.equalsIgnoreCase(uMem) && hasSavedRmsCredentials()) {
+                                lastLoginUser = "";
+                                lastLoginPass = "";
+                                hasMemCreds = false;
+                            }
+                        }
                         int nextAttempt = reconnectAttempts + 1;
                         System.out.println("[WATCHDOG] Auto-reconnecting after maintenance/disconnect (attempt #" + nextAttempt +
                                            ", offline=" + (dcElapsedMs / 1000L) + "s, server=" + targetSv +
@@ -6642,7 +6684,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                 // 3. Enforce exact farming mode (COMBO, Chỉ TDLT, or Chỉ Tàn Sát)
                 applyFarmModeFlags(autoFarmMode);
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logWatchdogError(t);
+            }
         }
     }
 

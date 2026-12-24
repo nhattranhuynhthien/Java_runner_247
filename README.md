@@ -41,6 +41,29 @@ docker run -d --name nro -p 8080:8080 \
 - Trên Render hoặc Hugging Face Spaces, cấu hình `ADMIN_PASSWORD` và `SESSION_SECRET` trong secrets/environment variables. Với Hugging Face Spaces, đặt `PORT=7860`.
 - `supervisord.conf` chạy Gunicorn 1 worker với `--worker-class gthread --threads 24 --timeout 0` để giữ kết nối WebSocket ổn định.
 
+### Biến môi trường tự động hóa (tùy chọn)
+
+| Biến | Ý nghĩa |
+|---|---|
+| `NRO_USER`, `NRO_PASS` | Tài khoản game tự đăng nhập khi container khởi động. Sau khi đã vào game hoặc bạn đã đổi tài khoản, hệ thống kết nối lại bằng tài khoản dùng gần nhất. |
+| `NRO_SERVER` | Số thứ tự máy chủ, ví dụ `7`. |
+| `NRO_FARM_MAP`, `NRO_FARM_ZONE` | ID map và khu cần treo. Bỏ trống khu để giữ khu hiện tại. |
+| `NRO_FARM_MODE` | `all` (mặc định), `ts` (Tàn Sát) hoặc `tdlt`. |
+| `NRO_AUTO_FARM` | `1` bật farm cả khi không đặt map; `0` chỉ đăng nhập. |
+| `NRO_AUTO_BUY_TDLT`, `NRO_TDLT_BUY_QTY` | Tự mua TDLT (`1`/`0`) và số lượng mỗi lần (1-20). |
+| `NRO_AUTO_CLAIM_FREE_CHARM`, `NRO_FREE_CHARM_KEYWORDS` | Tự nhận bùa miễn phí hằng ngày (`1`/`0`) và từ khóa menu. |
+| `NRO_TRASH_DROP` | Danh sách ID vật phẩm tự vứt, ví dụ `225,20`. |
+
+Nhìn chung, cài đặt đã lưu trong `/data` được ưu tiên hơn các biến farm, TDLT và bùa.
+
+## Build lại GameBridgeAgent
+
+Docker dùng `bridge.jar` có sẵn trong repo và không biên dịch Java. Sau khi sửa `scripts/GameBridgeAgent.java`, chạy lệnh sau (cần JDK 9 trở lên) rồi commit cả hai file `bridge.jar`:
+
+```bash
+bash scripts/build_bridge.sh
+```
+
 ## Vận hành
 
 - Supervisor quản lý `xvfb`, `emulator` (`start_emu.sh` + `bridge.jar`) và `web`.

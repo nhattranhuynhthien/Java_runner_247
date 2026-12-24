@@ -407,7 +407,7 @@ def test_quick_login_and_select_server(app_env, monkeypatch):
     client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"})
 
     assert client.post("/api/select_server", json={"server": 0}).status_code == 400
-    assert client.post("/api/select_server", json={"server": 14}).status_code == 400
+    assert client.post("/api/select_server", json={"server": srv.MAX_SERVER_NUM + 1}).status_code == 400
 
     with patch.object(srv, "login_via_bridge", return_value=True):
         r_sv = client.post("/api/select_server", json={"server": 7})
@@ -421,6 +421,69 @@ def test_quick_login_and_select_server(app_env, monkeypatch):
     saved = srv.read_rms_saved_info()
     assert saved["username"] == "vegeta@nro.vn"
     assert saved["server"] == 4
+
+
+def test_non_ascii_password_and_csrf_do_not_crash(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    client = srv.app.test_client()
+    with patch("time.sleep"):
+        assert client.post("/api/auth/login", json={"username": "admin", "password": "mậtkhẩusai"}).status_code == 401
+
+    monkeypatch.setenv("ADMIN_PASSWORD", "MậtKhẩuRấtDài123!")
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "MậtKhẩuRấtDài123!"}).status_code == 200
+    assert client.post("/api/auth/logout", headers={"X-CSRF-Token": "\xe9" * 64}).status_code == 403
+
+
+def _run_boot_autologin(srv, monkeypatch, statuses):
+    """Drive boot_autologin_worker with a fake clock; returns the login attempts it makes."""
+    class StopLoop(BaseException):
+        pass
+
+    monkeypatch.setenv("NRO_USER", "acc_a")
+    monkeypatch.setenv("NRO_PASS", "pw_a")
+    monkeypatch.setenv("NRO_SERVER", "7")
+    monkeypatch.setenv("NRO_AUTO_FARM", "0")
+    base = {"bridge_online": True, "midlet_loaded": True, "servers": [{"num": 1}], "server_num": 3}
+    clock = [1000.0]
+    calls = []
+    remaining = list(statuses)
+
+    def fake_sleep(sec):
+        clock[0] += sec
+
+    def fake_bridge(*_a, **_k):
+        return dict(base, in_game=remaining.pop(0) if remaining else False)
+
+    def fake_login(user, password, server):
+        calls.append((user, password, server))
+        raise StopLoop()
+
+    with patch("time.sleep", side_effect=fake_sleep), patch("time.time", side_effect=lambda: clock[0]), \
+         patch.object(srv, "bridge_call", side_effect=fake_bridge), \
+         patch.object(srv, "login_via_bridge", side_effect=fake_login):
+        with pytest.raises(StopLoop):
+            srv.boot_autologin_worker()
+    return calls
+
+
+def test_boot_autologin_keeps_account_chosen_by_user(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setattr(srv, "_user_session_override", threading.Event())
+
+    # First boot: credentials come from the environment
+    assert _run_boot_autologin(srv, monkeypatch, []) == [("acc_a", "pw_a", 7)]
+    # Nothing saved by the game: environment is still the only usable fallback
+    assert _run_boot_autologin(srv, monkeypatch, [True]) == [("acc_a", "pw_a", 7)]
+
+    # User switched to account B, then lost connection: resume the saved session on the live server
+    srv.write_rms_account("acc_b", "pw_b", 3)
+    assert _run_boot_autologin(srv, monkeypatch, [True]) == [("", "", 3)]
+    # A container restart starts from the environment again
+    assert _run_boot_autologin(srv, monkeypatch, []) == [("acc_a", "pw_a", 7)]
+    # Account picked on the web before the first successful entry
+    srv._user_session_override.set()
+    assert _run_boot_autologin(srv, monkeypatch, []) == [("", "", 3)]
 
 
 # =====================================================================
