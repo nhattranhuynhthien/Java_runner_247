@@ -577,6 +577,25 @@
                             <div id="tdlt-buy-status" class="text-[9px] text-slate-400 truncate hidden"></div>
                         </div>
 
+                        <!-- Daily Auto-Claim Free Charm at Bà Hạt Mít (Map 42/43/44) -->
+                        <div class="rounded-lg bg-slate-900/70 border border-white/10 p-2 flex flex-col gap-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <label class="text-[10px] text-slate-300 font-semibold flex items-center gap-1.5 cursor-pointer min-w-0">
+                                    <input id="chk-auto-free-charm" type="checkbox" checked class="rounded bg-slate-950 border-white/20 text-emerald-500 focus:ring-0" />
+                                    <i class="fa-solid fa-wand-magic-sparkles text-[9px] text-cyan-400 shrink-0"></i>
+                                    <span class="truncate">Nhận bùa miễn phí (Map 42/43/44)</span>
+                                </label>
+                                <span id="free-charm-badge" class="text-[10px] font-mono text-slate-400 whitespace-nowrap">Chờ nhận</span>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <input id="inp-free-charm-kw" type="text" maxlength="240" placeholder="Từ khóa menu (tùy chọn, ngăn cách bởi dấu phẩy)" title="Ví dụ: nhận bùa miễn phí, điểm danh" class="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-[10px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500/50" />
+                                <button id="btn-claim-free-charm-now" type="button" class="px-2 py-1 rounded-md bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-200 border border-cyan-500/30 text-[10px] font-semibold whitespace-nowrap transition active:scale-95">
+                                    Nhận ngay
+                                </button>
+                            </div>
+                            <div id="free-charm-status" class="text-[9px] text-slate-400 leading-snug break-words hidden"></div>
+                        </div>
+
                         <!-- Stop Auto Button -->
                         <button id="btn-stop-all-auto" class="w-full py-1.5 px-2 rounded-xl bg-slate-900 hover:bg-rose-950/40 hover:text-rose-300 hover:border-rose-500/40 text-slate-400 text-[11px] font-bold border border-white/10 active:scale-95 transition flex items-center justify-center gap-1.5" title="Dừng toàn bộ tự động và bật lại hình ảnh bình thường">
                             <i class="fa-solid fa-stop text-[10px]"></i>
@@ -2727,6 +2746,41 @@
                     tdltBuyStatus.title = msg;
                     tdltBuyStatus.classList.toggle('hidden', !msg);
                 }
+
+                // Sync daily Free Charm auto-claim controls and status
+                const chkFreeCharm = document.getElementById('chk-auto-free-charm');
+                const inpFreeCharmKw = document.getElementById('inp-free-charm-kw');
+                const btnFreeCharmNow = document.getElementById('btn-claim-free-charm-now');
+                const freeCharmBadge = document.getElementById('free-charm-badge');
+                const freeCharmStatus = document.getElementById('free-charm-status');
+                if (chkFreeCharm && document.activeElement !== chkFreeCharm && typeof game.auto_claim_free_charm === 'boolean') {
+                    chkFreeCharm.checked = game.auto_claim_free_charm;
+                }
+                if (inpFreeCharmKw && document.activeElement !== inpFreeCharmKw && typeof game.free_charm_keywords === 'string') {
+                    inpFreeCharmKw.value = game.free_charm_keywords;
+                }
+                if (btnFreeCharmNow) {
+                    btnFreeCharmNow.disabled = Boolean(game.claiming_free_charm);
+                    btnFreeCharmNow.textContent = game.claiming_free_charm ? 'Đang nhận...' : 'Nhận ngay';
+                    btnFreeCharmNow.classList.toggle('opacity-60', Boolean(game.claiming_free_charm));
+                }
+                if (freeCharmBadge) {
+                    if (game.claiming_free_charm) {
+                        freeCharmBadge.textContent = 'Đang nhận...';
+                        freeCharmBadge.className = 'text-[10px] font-mono text-cyan-400 whitespace-nowrap';
+                    } else if (game.free_charm_claimed_today) {
+                        freeCharmBadge.textContent = 'Đã nhận hôm nay';
+                        freeCharmBadge.className = 'text-[10px] font-mono text-emerald-400 whitespace-nowrap';
+                    } else {
+                        freeCharmBadge.textContent = game.auto_claim_free_charm === false ? 'Đang tắt' : 'Chờ nhận';
+                        freeCharmBadge.className = 'text-[10px] font-mono text-slate-400 whitespace-nowrap';
+                    }
+                }
+                if (freeCharmStatus) {
+                    const fcMsg = (game.last_free_charm_status || '').trim();
+                    freeCharmStatus.textContent = fcMsg;
+                    freeCharmStatus.classList.toggle('hidden', !fcMsg);
+                }
             }
 
             function scheduleNextStatus(delayMs) {
@@ -3343,6 +3397,53 @@
                     } finally {
                         btnBuyTdltNowCtrl.disabled = false;
                         btnBuyTdltNowCtrl.textContent = 'Mua ngay';
+                    }
+                });
+            }
+
+            // Daily Free Charm (Bà Hạt Mít - Map 42/43/44) settings & 1-click claim
+            const chkFreeCharmCtrl = document.getElementById('chk-auto-free-charm');
+            const inpFreeCharmKwCtrl = document.getElementById('inp-free-charm-kw');
+            const btnFreeCharmNowCtrl = document.getElementById('btn-claim-free-charm-now');
+            async function saveFreeCharmSetting() {
+                const enabled = chkFreeCharmCtrl ? Boolean(chkFreeCharmCtrl.checked) : true;
+                const keywords = inpFreeCharmKwCtrl ? String(inpFreeCharmKwCtrl.value || '').trim() : '';
+                const res = await apiFetch('/api/set_auto_claim_free_charm', {
+                    method: 'POST',
+                    body: { enabled, keywords },
+                    timeoutMs: 8000
+                });
+                if (res.redirected) return;
+                if (!res.ok || !res.data || res.data.status !== 'ok') {
+                    showToast(res.error || 'Không lưu được cấu hình nhận bùa miễn phí', 'rose');
+                } else {
+                    showToast(enabled ? 'Đã bật tự nhận bùa miễn phí mỗi ngày' : 'Đã tắt tự nhận bùa miễn phí', 'emerald');
+                    setTimeout(fetchStatus, 500);
+                }
+            }
+            if (chkFreeCharmCtrl) chkFreeCharmCtrl.addEventListener('change', saveFreeCharmSetting);
+            if (inpFreeCharmKwCtrl) inpFreeCharmKwCtrl.addEventListener('change', saveFreeCharmSetting);
+            if (btnFreeCharmNowCtrl) {
+                btnFreeCharmNowCtrl.addEventListener('click', async () => {
+                    const keywords = inpFreeCharmKwCtrl ? String(inpFreeCharmKwCtrl.value || '').trim() : '';
+                    btnFreeCharmNowCtrl.disabled = true;
+                    btnFreeCharmNowCtrl.textContent = 'Đang nhận...';
+                    try {
+                        const res = await apiFetch('/api/claim_free_charm', {
+                            method: 'POST',
+                            body: { keywords },
+                            timeoutMs: 10000
+                        });
+                        if (res.redirected) return;
+                        if (!res.ok || !res.data || res.data.status !== 'ok') {
+                            showToast(res.error || 'Không bắt đầu được nhận bùa miễn phí', 'rose');
+                        } else {
+                            showToast(res.data.message || 'Đang bay tới Bà Hạt Mít (Map 42/43/44)...', 'cyan');
+                        }
+                        setTimeout(fetchStatus, 900);
+                    } finally {
+                        btnFreeCharmNowCtrl.disabled = false;
+                        btnFreeCharmNowCtrl.textContent = 'Nhận ngay';
                     }
                 });
             }

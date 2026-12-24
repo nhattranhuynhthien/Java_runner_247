@@ -167,6 +167,16 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile int tdltBuyQty = 1;
     private static volatile String lastTdltStatus = "";
     private static volatile Thread buyTdltThread = null;
+    private static volatile boolean autoClaimFreeCharm = true;
+    private static volatile String freeCharmKeywords = "";
+    private static volatile String freeCharmLastDay = "";
+    private static volatile boolean claimingFreeCharm = false;
+    private static volatile long claimingFreeCharmSinceMs = 0L;
+    private static volatile long lastFreeCharmFailMs = 0L;
+    private static volatile long firstInGameForCharmMs = 0L;
+    private static volatile boolean freeCharmPendingAfterReconnect = false;
+    private static volatile String lastFreeCharmStatus = "";
+    private static volatile Thread claimFreeCharmThread = null;
     private static volatile boolean autoCleanBag = true;
     private static volatile boolean cleaningBag = false;
     private static volatile long cleaningBagSinceMs = 0L;
@@ -439,6 +449,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                           ",\"auto_clean\":" + autoCleanBag +
                           ",\"auto_buy_tdlt_pref\":\"" + escapeJson(getAutoBuyTdltPrefString()) + "\"" +
                           ",\"tdlt_buy_qty\":" + tdltBuyQty +
+                          ",\"auto_claim_free_charm\":" + autoClaimFreeCharm +
+                          ",\"free_charm_keywords\":\"" + escapeJson(freeCharmKeywords != null ? freeCharmKeywords : "") + "\"" +
+                          ",\"free_charm_last_day\":\"" + escapeJson(freeCharmLastDay != null ? freeCharmLastDay : "") + "\"" +
                           ",\"server\":" + lastLoginServer +
                           ",\"updated_at\":" + System.currentTimeMillis() + "}";
             byte[] payload = json.getBytes("UTF-8");
@@ -508,6 +521,33 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 if (savedQty >= 1) {
                     tdltBuyQty = Math.max(1, Math.min(20, savedQty));
                 }
+                if (s.contains("\"auto_claim_free_charm\":false") || s.contains("\"auto_claim_free_charm\": false")) {
+                    autoClaimFreeCharm = false;
+                } else if (s.contains("\"auto_claim_free_charm\":true") || s.contains("\"auto_claim_free_charm\": true")) {
+                    autoClaimFreeCharm = true;
+                }
+                if (s.contains("\"free_charm_keywords\"")) {
+                    freeCharmKeywords = sanitizeFreeCharmKeywords(extractStrJson(s, "free_charm_keywords", ""));
+                }
+                if (s.contains("\"free_charm_last_day\"")) {
+                    freeCharmLastDay = extractStrJson(s, "free_charm_last_day", "");
+                }
+            }
+
+            // Seed optional daily free charm env vars when missing from state file
+            String envFreeCharm = System.getenv("NRO_AUTO_CLAIM_FREE_CHARM");
+            if (!stateFileExisted && envFreeCharm != null && !envFreeCharm.trim().isEmpty()) {
+                String fc = envFreeCharm.trim().toLowerCase(Locale.ROOT);
+                if ("0".equals(fc) || "false".equals(fc) || "off".equals(fc)) {
+                    autoClaimFreeCharm = false;
+                } else if ("1".equals(fc) || "true".equals(fc) || "on".equals(fc)) {
+                    autoClaimFreeCharm = true;
+                }
+            }
+            String envFreeCharmKw = System.getenv("NRO_FREE_CHARM_KEYWORDS");
+            if ((!stateFileExisted || freeCharmKeywords == null || freeCharmKeywords.isEmpty()) &&
+                envFreeCharmKw != null && !envFreeCharmKw.trim().isEmpty()) {
+                freeCharmKeywords = sanitizeFreeCharmKeywords(envFreeCharmKw);
             }
 
             // Seed optional TDLT auto-buy env vars when missing from state file
@@ -2186,8 +2226,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     // Safely travel to Map 5 (Đảo Kame), open Santa (NPC 39) shop by matching real menu label,
     // purchase TDLT item 521 (with gem/bag checks & confirmation), activate it, and return to farming map.
     public static synchronized boolean startBuyTdltWorker(final boolean manual) {
-        if (buyingTdlt || cleaningBag) {
-            lastTdltStatus = "Đang bận mua TDLT hoặc dọn hành trang.";
+        if (buyingTdlt || cleaningBag || claimingFreeCharm) {
+            lastTdltStatus = "Đang bận mua TDLT, nhận bùa hoặc dọn hành trang.";
             return false;
         }
         if (!isMidletLoaded() || getMyChar() == null) {
@@ -4508,7 +4548,11 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     }
 
     public static synchronized boolean startCleanBagWorker(final boolean manual) {
-        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 40000L)) {
+        if (claimingFreeCharm && (System.currentTimeMillis() - claimingFreeCharmSinceMs < 95000L)) {
+            lastCleanStatus = "Đang đi nhận bùa miễn phí, tạm chờ dọn đồ...";
+            return true;
+        }
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 65000L)) {
             lastCleanStatus = "Đang xử lý dọn đồ / chuyển rương...";
             return true;
         }
@@ -4919,7 +4963,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     }
 
     // Move an item between bag and chest (direction: "to_box" or "from_box").
-    // Flies to House (21 + gender), executes nro.am.d(type, slot), confirms change, then gobacks to previous map!
+    // Flies to House (21 + gender), locates & opens chest NPC (handling direct -35 or menu cmd 32),
+    // re-reads source/destination arrays after chest refresh, sends nro.am.d(type, slot),
+    // verifies real qty/slot transfer (avoiding false positives from array replacement), then returns.
     public static synchronized boolean startBoxTransferWorker(final String direction, final int slot1Based, final int templateId) {
         lastBoxTransferError = "";
         final boolean toBox = "to_box".equalsIgnoreCase(direction) || "bag_to_box".equalsIgnoreCase(direction);
@@ -4928,17 +4974,76 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             lastBoxTransferError = "Hướng chuyển không hợp lệ (chỉ hỗ trợ to_box / from_box).";
             return false;
         }
-        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 40000L)) {
+        if (slot1Based < 1 || slot1Based > 128) {
+            lastBoxTransferError = "Vị trí ô không hợp lệ (hỗ trợ ô 1..128).";
+            return false;
+        }
+        if (buyingTdlt || claimingFreeCharm) {
+            lastBoxTransferError = buyingTdlt
+                ? "Đang bận mua TDLT, vui lòng chờ vài giây."
+                : "Đang đi nhận bùa miễn phí, vui lòng chờ vài giây.";
+            return false;
+        }
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 65000L)) {
             lastBoxTransferError = "Đang xử lý dọn đồ hoặc chuyển rương khác, vui lòng chờ vài giây.";
             return false;
         }
-        if (!isMidletLoaded() || getMyChar() == null) {
+        if (!isMidletLoaded()) {
             lastBoxTransferError = "Chưa vào game.";
             return false;
         }
+        Object initChar = getMyChar();
+        if (initChar == null) {
+            lastBoxTransferError = "Chưa vào game.";
+            return false;
+        }
+        final int initSlot0;
+        final int initTid;
+        final int initQty;
+        final int initType;
+        final String initName;
+        try {
+            Field fInitSrc = getTypedFieldByTypeName(initChar.getClass(), toBox ? "b" : "c", "nro.cD[]");
+            Field fInitDst = getTypedFieldByTypeName(initChar.getClass(), toBox ? "c" : "b", "nro.cD[]");
+            Object rawInitSrc = (fInitSrc != null) ? fInitSrc.get(initChar) : null;
+            Object rawInitDst = (fInitDst != null) ? fInitDst.get(initChar) : null;
+            if (!(rawInitSrc instanceof Object[])) {
+                lastBoxTransferError = toBox ? "Chưa đọc được hành trang." : "Chưa đồng bộ rương đồ.";
+                return false;
+            }
+            Object[] initSrc = (Object[]) rawInitSrc;
+            Object[] initDst = (rawInitDst instanceof Object[]) ? (Object[]) rawInitDst : null;
+            int foundSlot = findItemSlot(initSrc, slot1Based - 1, templateId, -1);
+            if (foundSlot < 0) {
+                lastBoxTransferError = toBox ? "Không tìm thấy vật phẩm trong hành trang." : "Không tìm thấy vật phẩm trong rương đồ.";
+                return false;
+            }
+            if (foundSlot > 127) {
+                lastBoxTransferError = "Vị trí ô vượt giới hạn giao thức (128).";
+                return false;
+            }
+            Object initItem = initSrc[foundSlot];
+            initSlot0 = foundSlot;
+            initTid = (templateId >= 0) ? templateId : getItemTemplateIdSafe(initItem);
+            initQty = getItemQtySafe(initItem);
+            initType = getItemTypeSafe(initItem);
+            initName = getItemNameSafe(initItem);
+            if (fromBox && initDst != null && countFreeSlots(initDst) == 0 && !canStackIntoDestination(initDst, initTid, initType, initQty)) {
+                lastBoxTransferError = "Hành trang đã đầy, hãy dọn bớt ô trống trước khi lấy " + initName + " từ rương.";
+                return false;
+            }
+            if (toBox && initDst != null && initDst.length > 0 && countFreeSlots(initDst) == 0 && !canStackIntoDestination(initDst, initTid, initType, initQty)) {
+                lastBoxTransferError = "Rương đồ đã đầy, không thể cất thêm " + initName + ".";
+                return false;
+            }
+        } catch (Throwable ex) {
+            lastBoxTransferError = "Lỗi đọc dữ liệu túi/rương: " + ex.getMessage();
+            return false;
+        }
+
         cleaningBag = true;
         cleaningBagSinceMs = System.currentTimeMillis();
-        lastCleanStatus = toBox ? "Đang chuẩn bị cất vật phẩm vào rương..." : "Đang chuẩn bị lấy vật phẩm từ rương...";
+        lastCleanStatus = toBox ? ("Đang chuẩn bị cất " + initName + " vào rương...") : ("Đang chuẩn bị lấy " + initName + " từ rương...");
 
         Thread t = new Thread(new Runnable() {
             public void run() {
@@ -4964,153 +5069,248 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     returnZone = (autoFarmZone >= 0) ? autoFarmZone : origZone;
 
                     Field fSrc = getTypedFieldByTypeName(myChar.getClass(), toBox ? "b" : "c", "nro.cD[]");
-                    Object rawSrc = (fSrc != null) ? fSrc.get(myChar) : null;
-                    if (!(rawSrc instanceof Object[])) {
-                        lastCleanStatus = toBox ? "Chưa đọc được hành trang." : "Chưa đồng bộ rương đồ.";
+                    Field fDst = getTypedFieldByTypeName(myChar.getClass(), toBox ? "c" : "b", "nro.cD[]");
+                    if (fSrc == null || fDst == null) {
+                        lastCleanStatus = "Không đọc được cấu trúc hành trang/rương đồ.";
                         return;
                     }
-                    Object[] src = (Object[]) rawSrc;
-                    int slot = slot1Based - 1;
-                    if (slot < 0 || slot >= src.length || src[slot] == null ||
-                        (templateId >= 0 && getItemTemplateIdSafe(src[slot]) != templateId)) {
-                        slot = -1;
-                        if (templateId >= 0) {
-                            for (int i = 0; i < src.length; i++) {
-                                if (src[i] != null && getItemTemplateIdSafe(src[i]) == templateId) {
-                                    slot = i;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (slot < 0) {
-                        lastCleanStatus = "Không tìm thấy vật phẩm cần chuyển.";
-                        return;
-                    }
-                    Object itemBefore = src[slot];
-                    String itemName = getItemNameSafe(itemBefore);
 
                     pauseAutoForTravel(houseMap);
                     int curMap = (fH != null) ? fH.getInt(null) : -1;
                     boolean traveledToHouse = false;
                     if (curMap != houseMap) {
                         traveledToHouse = true;
-                        lastCleanStatus = "Đang về nhà (Map " + houseMap + ") để " + (toBox ? "cất " : "lấy ") + itemName + "...";
-                        travelToMap(houseMap);
-                        long deadline = System.currentTimeMillis() + 20000L;
+                        lastCleanStatus = "Đang về nhà (Map " + houseMap + ") để " + (toBox ? "cất " : "lấy ") + initName + "...";
+                        boolean startedTravel = travelToMap(houseMap);
+                        if (!startedTravel) {
+                            lastCleanStatus = "Chưa kích hoạt được Xmap về nhà (Map " + houseMap + ").";
+                            return;
+                        }
+                        long deadline = System.currentTimeMillis() + 30000L;
+                        boolean retriedTravel = false;
                         while (running && System.currentTimeMillis() < deadline) {
                             Thread.sleep(600);
+                            checkAndUnstickXmap();
                             curMap = (fH != null) ? fH.getInt(null) : -1;
                             if (curMap == houseMap) break;
+                            Class<?> cls_f = getGameClass("nro.f");
+                            Field fE = (cls_f != null) ? getTypedField(cls_f, "e", boolean.class) : null;
+                            if (!retriedTravel && fE != null && !fE.getBoolean(null)) {
+                                retriedTravel = true;
+                                travelToMap(houseMap);
+                            }
                         }
                     }
                     if (curMap != houseMap) {
-                        lastCleanStatus = "Chưa về được nhà (Map " + houseMap + ").";
+                        lastCleanStatus = "Chưa về được nhà (Map " + houseMap + ", đang ở Map " + curMap + ").";
                         return;
                     }
 
-                    Thread.sleep(traveledToHouse ? 1600 : 500);
-                    // Teleport to chest NPC (templateId == 3) or first NPC inside the house, then open it via cmd 33 (nro.am.Q)
+                    // Wait for chest NPC inside house map (prefer name containing "rương"/"ruong", then templateId == 3)
                     int chestNpcId = -1;
-                    try {
-                        Class<?> clsCt = getGameClass("nro.ct");
-                        Class<?> clsF = getGameClass("nro.F");
-                        Field fNpcs = (clsCt != null) ? getTypedFieldByTypeName(clsCt, "aa", "nro.cS") : null;
-                        Vector npcs = (fNpcs != null) ? (Vector) fNpcs.get(null) : null;
-                        Method mTp = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
-                        if (npcs != null && mTp != null) {
-                            int tx = -1, ty = -1;
-                            for (int ni = 0; ni < npcs.size(); ni++) {
-                                Object npc = npcs.elementAt(ni);
-                                if (npc == null) continue;
-                                Field fNpcTpl = getTypedFieldByTypeName(npc.getClass(), "a", "nro.cW");
-                                Object npcTpl = (fNpcTpl != null) ? fNpcTpl.get(npc) : null;
-                                Field fId = (npcTpl != null) ? getTypedField(npcTpl.getClass(), "bA", int.class) : null;
-                                int nid = (fId != null) ? fId.getInt(npcTpl) : -1;
-                                Field fX = getTypedField(npc.getClass(), "gv", int.class);
-                                Field fY = getTypedField(npc.getClass(), "gA", int.class);
-                                if (fX != null && fY != null) {
-                                    if (tx < 0) {
-                                        tx = fX.getInt(npc);
-                                        ty = fY.getInt(npc);
-                                        chestNpcId = nid;
+                    String chestNpcName = "";
+                    Object chestNpcObj = null;
+                    int npcX = -1, npcY = -1;
+                    Class<?> clsCt = getGameClass("nro.ct");
+                    Class<?> clsF = getGameClass("nro.F");
+                    Field fNpcs = (clsCt != null) ? getTypedFieldByTypeName(clsCt, "aa", "nro.cS") : null;
+                    long npcDeadline = System.currentTimeMillis() + (traveledToHouse ? 3500L : 800L);
+                    while (running) {
+                        try {
+                            Vector npcs = (fNpcs != null) ? (Vector) fNpcs.get(null) : null;
+                            if (npcs != null && npcs.size() > 0) {
+                                int fbId = -1, fbX = -1, fbY = -1;
+                                String fbName = "";
+                                Object fbObj = null;
+                                int id3Id = -1, id3X = -1, id3Y = -1;
+                                String id3Name = "";
+                                Object id3Obj = null;
+                                for (int ni = 0; ni < npcs.size(); ni++) {
+                                    Object npc = npcs.elementAt(ni);
+                                    if (npc == null) continue;
+                                    Field fNpcTpl = getTypedFieldByTypeName(npc.getClass(), "a", "nro.cW");
+                                    Object npcTpl = (fNpcTpl != null) ? fNpcTpl.get(npc) : null;
+                                    Field fId = (npcTpl != null) ? getTypedField(npcTpl.getClass(), "bA", int.class) : null;
+                                    Field fNm = (npcTpl != null) ? getTypedField(npcTpl.getClass(), "a", String.class) : null;
+                                    int nid = (fId != null) ? fId.getInt(npcTpl) : -1;
+                                    String nm = (fNm != null && fNm.get(npcTpl) != null) ? String.valueOf(fNm.get(npcTpl)) : "";
+                                    Field fX = getTypedField(npc.getClass(), "gv", int.class);
+                                    Field fY = getTypedField(npc.getClass(), "gA", int.class);
+                                    if (fX == null || fY == null) continue;
+                                    int nx = fX.getInt(npc);
+                                    int ny = fY.getInt(npc);
+                                    if (fbObj == null) {
+                                        fbObj = npc; fbId = nid; fbX = nx; fbY = ny; fbName = nm;
                                     }
-                                    if (nid == 3) {
-                                        tx = fX.getInt(npc);
-                                        ty = fY.getInt(npc);
-                                        chestNpcId = nid;
+                                    String lowNm = nm.toLowerCase(Locale.ROOT);
+                                    if (lowNm.contains("rương") || lowNm.contains("ruong")) {
+                                        chestNpcObj = npc; chestNpcId = nid; npcX = nx; npcY = ny; chestNpcName = nm;
                                         break;
                                     }
+                                    if (nid == 3 && id3Obj == null) {
+                                        id3Obj = npc; id3Id = nid; id3X = nx; id3Y = ny; id3Name = nm;
+                                    }
                                 }
+                                if (chestNpcObj == null && id3Obj != null) {
+                                    chestNpcObj = id3Obj; chestNpcId = id3Id; npcX = id3X; npcY = id3Y; chestNpcName = id3Name;
+                                }
+                                if (chestNpcObj == null && fbObj != null && System.currentTimeMillis() >= npcDeadline) {
+                                    chestNpcObj = fbObj; chestNpcId = fbId; npcX = fbX; npcY = fbY; chestNpcName = fbName;
+                                }
+                                if (chestNpcObj != null) break;
                             }
-                            if (tx >= 0 && ty >= 0) {
-                                mTp.invoke(null, Integer.valueOf(tx), Integer.valueOf(ty));
+                        } catch (Throwable ignored) {}
+                        if (System.currentTimeMillis() >= npcDeadline) break;
+                        Thread.sleep(200);
+                    }
+                    if (chestNpcObj != null) {
+                        try {
+                            Field fNpcFocus = getTypedFieldByTypeName(myChar.getClass(), "c", "nro.cV");
+                            if (fNpcFocus != null) fNpcFocus.set(myChar, chestNpcObj);
+                        } catch (Throwable ignored) {}
+                        try {
+                            Method mTp = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
+                            if (mTp != null && npcX >= 0 && npcY >= 0) {
+                                mTp.invoke(null, Integer.valueOf(npcX), Integer.valueOf(npcY));
                                 Thread.sleep(450);
                             }
-                        }
-                    } catch (Throwable ignored) {}
-
-                    // Re-read slot in case shifting occurred
-                    rawSrc = fSrc.get(myChar);
-                    if (rawSrc instanceof Object[]) src = (Object[]) rawSrc;
-                    if (slot >= src.length || src[slot] == null) {
-                        lastCleanStatus = "Vật phẩm đã thay đổi vị trí trước khi chuyển.";
-                        return;
+                        } catch (Throwable ignored) {}
                     }
-                    itemBefore = src[slot];
 
                     // nro.am.Q(npcId) -> cmd 33 (open chest NPC session first)
+                    // nro.am.a(short, byte) -> cmd 32 (confirm NPC menu only if server opened nro.cL)
                     // nro.am.d(byte type, byte id) -> cmd -40 (GET_ITEM): 1 = BAG->BOX, 0 = BOX->BAG
                     Class<?> clsAm = getGameClass("nro.am");
                     Method mAmA = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
                     Object amInst = (mAmA != null) ? mAmA.invoke(null) : null;
                     Method mGetItem = (clsAm != null) ? getTypedMethod(clsAm, "d", false, void.class, byte.class, byte.class) : null;
+                    Method mOpenNpc = (clsAm != null) ? getTypedMethod(clsAm, "Q", false, void.class, int.class) : null;
+                    Method mConfirmMenu = (clsAm != null) ? getTypedMethod(clsAm, "a", false, void.class, short.class, byte.class) : null;
                     if (amInst == null || mGetItem == null) {
                         lastCleanStatus = "Không tìm thấy hàm chuyển rương (nro.am.d).";
                         return;
                     }
-                    if (chestNpcId >= 0) {
-                        try {
-                            Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
-                            if (mOpenNpc != null) {
-                                mOpenNpc.invoke(amInst, Integer.valueOf(chestNpcId));
-                                Thread.sleep(750);
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                    byte typeByte = toBox ? (byte) 1 : (byte) 0;
-                    mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
 
+                    byte typeByte = toBox ? (byte) 1 : (byte) 0;
                     boolean confirmed = false;
-                    long confirmDeadline = System.currentTimeMillis() + 1800L;
-                    while (System.currentTimeMillis() < confirmDeadline) {
-                        Thread.sleep(200);
-                        rawSrc = fSrc.get(myChar);
-                        if (rawSrc instanceof Object[]) {
-                            Object[] cur = (Object[]) rawSrc;
-                            if (slot >= cur.length || cur[slot] != itemBefore) {
+                    int finalSlot = initSlot0;
+                    String menuDiag = "";
+                    int srcTotalBefore = -1, srcTotalAfter = -1;
+                    int dstTotalBefore = -1, dstTotalAfter = -1;
+                    int bagFreeNow = -1, boxFreeNow = -1;
+                    String earlyFailMsg = null;
+
+                    Field fBoxField = getTypedFieldByTypeName(myChar.getClass(), "c", "nro.cD[]");
+                    Field fBagField = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+                    String[] chestMenuKeys = new String[] {
+                        "mở rương", "mo ruong", "xem rương", "xem ruong",
+                        "rương đồ", "ruong do", "rương", "ruong", "lấy đồ", "lay do"
+                    };
+
+                    for (int attempt = 0; attempt < 2 && !confirmed && running; attempt++) {
+                        if (chestNpcId >= 0 && mOpenNpc != null) {
+                            closeNpcMenuSafely();
+                            Object boxRefBeforeOpen = (fBoxField != null) ? fBoxField.get(myChar) : null;
+                            try {
+                                mOpenNpc.invoke(amInst, Integer.valueOf(chestNpcId));
+                            } catch (Throwable ignored) {}
+                            long openDeadline = System.currentTimeMillis() + 1800L;
+                            boolean menuOpened = false;
+                            while (running && System.currentTimeMillis() < openDeadline) {
+                                Thread.sleep(150);
+                                if (isNpcMenuOpen()) {
+                                    menuOpened = true;
+                                    break;
+                                }
+                                Object curBoxRef = (fBoxField != null) ? fBoxField.get(myChar) : null;
+                                if (curBoxRef != null && curBoxRef != boxRefBeforeOpen) {
+                                    Thread.sleep(150);
+                                    break;
+                                }
+                            }
+                            if (menuOpened) {
+                                String[] diagOut = new String[] { "" };
+                                int menuIdx = readOpenNpcMenuIndex(chestMenuKeys, diagOut);
+                                menuDiag = diagOut[0];
+                                if (menuIdx >= 0 && mConfirmMenu != null) {
+                                    Object boxRefBeforeConfirm = (fBoxField != null) ? fBoxField.get(myChar) : null;
+                                    try {
+                                        mConfirmMenu.invoke(amInst, Short.valueOf((short) chestNpcId), Byte.valueOf((byte) menuIdx));
+                                    } catch (Throwable ignored) {}
+                                    long cfDeadline = System.currentTimeMillis() + 1800L;
+                                    while (running && System.currentTimeMillis() < cfDeadline) {
+                                        Thread.sleep(150);
+                                        Object curBoxRef = (fBoxField != null) ? fBoxField.get(myChar) : null;
+                                        if ((curBoxRef != null && curBoxRef != boxRefBeforeConfirm) || !isNpcMenuOpen()) {
+                                            Thread.sleep(200);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Re-read BOTH src and dst AFTER chest open/refresh so we never compare against stale refs
+                        Object rawSrcNow = fSrc.get(myChar);
+                        Object rawDstNow = fDst.get(myChar);
+                        if (!(rawSrcNow instanceof Object[])) {
+                            earlyFailMsg = toBox ? "Chưa đọc được hành trang sau khi mở rương." : "Chưa đồng bộ được rương đồ từ máy chủ.";
+                            continue;
+                        }
+                        Object[] srcArr = (Object[]) rawSrcNow;
+                        Object[] dstArr = (rawDstNow instanceof Object[]) ? (Object[]) rawDstNow : null;
+                        Object[] curBag = (fBagField != null && fBagField.get(myChar) instanceof Object[]) ? (Object[]) fBagField.get(myChar) : null;
+                        Object[] curBox = (fBoxField != null && fBoxField.get(myChar) instanceof Object[]) ? (Object[]) fBoxField.get(myChar) : null;
+                        bagFreeNow = countFreeSlots(curBag);
+                        boxFreeNow = countFreeSlots(curBox);
+
+                        int slot = findItemSlot(srcArr, initSlot0, initTid, initQty);
+                        if (slot < 0) {
+                            earlyFailMsg = "Không tìm thấy " + initName + " sau khi mở rương (có thể đã chuyển).";
+                            break;
+                        }
+                        if (slot > 127) {
+                            earlyFailMsg = "Vị trí ô " + (slot + 1) + " vượt giới hạn giao thức (128).";
+                            break;
+                        }
+                        finalSlot = slot;
+                        Object itemSnap = srcArr[slot];
+                        int snapTid = getItemTemplateIdSafe(itemSnap);
+                        int snapQty = getItemQtySafe(itemSnap);
+                        int snapType = getItemTypeSafe(itemSnap);
+                        if (fromBox && dstArr != null && countFreeSlots(dstArr) == 0 && !canStackIntoDestination(dstArr, snapTid, snapType, snapQty)) {
+                            earlyFailMsg = "Hành trang đã đầy, không thể lấy " + initName + " từ rương.";
+                            break;
+                        }
+                        if (toBox && dstArr != null && dstArr.length > 0 && countFreeSlots(dstArr) == 0 && !canStackIntoDestination(dstArr, snapTid, snapType, snapQty)) {
+                            earlyFailMsg = "Rương đồ đã đầy, không thể cất thêm " + initName + ".";
+                            break;
+                        }
+
+                        srcTotalBefore = countItemTemplateQty(srcArr, snapTid);
+                        dstTotalBefore = (dstArr != null) ? countItemTemplateQty(dstArr, snapTid) : 0;
+                        srcTotalAfter = srcTotalBefore;
+                        dstTotalAfter = dstTotalBefore;
+
+                        mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
+
+                        long confirmDeadline = System.currentTimeMillis() + 2500L;
+                        while (running && System.currentTimeMillis() < confirmDeadline) {
+                            Thread.sleep(150);
+                            Object curRawSrc = fSrc.get(myChar);
+                            Object curRawDst = fDst.get(myChar);
+                            Object[] curSrcArr = (curRawSrc instanceof Object[]) ? (Object[]) curRawSrc : null;
+                            Object[] curDstArr = (curRawDst instanceof Object[]) ? (Object[]) curRawDst : null;
+                            srcTotalAfter = (curSrcArr != null) ? countItemTemplateQty(curSrcArr, snapTid) : srcTotalBefore;
+                            dstTotalAfter = (curDstArr != null) ? countItemTemplateQty(curDstArr, snapTid) : dstTotalBefore;
+                            if (dstTotalAfter > dstTotalBefore || srcTotalAfter < srcTotalBefore) {
                                 confirmed = true;
                                 break;
                             }
-                        }
-                    }
-                    // One retry after reopening chest NPC in case house map was still settling on cold entry
-                    if (!confirmed && chestNpcId >= 0 && traveledToHouse) {
-                        try {
-                            Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
-                            if (mOpenNpc != null) {
-                                mOpenNpc.invoke(amInst, Integer.valueOf(chestNpcId));
-                                Thread.sleep(750);
-                            }
-                        } catch (Throwable ignored) {}
-                        mGetItem.invoke(amInst, Byte.valueOf(typeByte), Byte.valueOf((byte) slot));
-                        confirmDeadline = System.currentTimeMillis() + 1800L;
-                        while (System.currentTimeMillis() < confirmDeadline) {
-                            Thread.sleep(200);
-                            rawSrc = fSrc.get(myChar);
-                            if (rawSrc instanceof Object[]) {
-                                Object[] cur = (Object[]) rawSrc;
-                                if (slot >= cur.length || cur[slot] != itemBefore) {
+                            if (curSrcArr == srcArr) {
+                                if (slot >= curSrcArr.length || curSrcArr[slot] == null ||
+                                    getItemTemplateIdSafe(curSrcArr[slot]) != snapTid ||
+                                    getItemQtySafe(curSrcArr[slot]) < snapQty) {
                                     confirmed = true;
                                     break;
                                 }
@@ -5118,17 +5318,30 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         }
                     }
 
-                    // Close any chest/NPC popup before flying back
+                    // Close any chest/NPC popup cleanly before flying back
+                    closeNpcMenuSafely();
                     try { dismissDialog(); } catch (Throwable ignored) {}
 
                     if (confirmed) {
-                        lastCleanStatus = (toBox ? "Đã cất " : "Đã lấy ") + itemName +
+                        lastCleanStatus = (toBox ? "Đã cất " : "Đã lấy ") + initName +
                             (returnMap >= 0 && returnMap != houseMap ? " — đang quay lại Map " + returnMap + "." : ".");
-                        System.out.println("[BOX_TRANSFER] Confirmed " + direction + " slot=" + (slot + 1) + " (" + itemName + ", npc=" + chestNpcId + ")");
+                        System.out.println("[BOX_TRANSFER] Confirmed " + direction + " slot=" + (finalSlot + 1) +
+                            " (" + initName + ", tid=" + initTid + ", npc=" + chestNpcId + "/" + chestNpcName +
+                            ", srcQty=" + srcTotalBefore + "->" + srcTotalAfter +
+                            ", dstQty=" + dstTotalBefore + "->" + dstTotalAfter + ")");
+                    } else if (earlyFailMsg != null) {
+                        lastCleanStatus = earlyFailMsg;
+                        System.out.println("[BOX_TRANSFER] Aborted " + direction + ": " + earlyFailMsg +
+                            " (map=" + houseMap + ", npc=" + chestNpcId + "/" + chestNpcName + ", menu=" + menuDiag + ")");
                     } else {
-                        lastCleanStatus = "Chưa " + (toBox ? "cất được " : "lấy được ") + itemName +
-                            " (map " + houseMap + ", npc=" + chestNpcId + ", slot=" + (slot + 1) + ").";
-                        System.out.println("[BOX_TRANSFER] Server did not move " + direction + " slot=" + (slot + 1) + " (" + itemName + ", npc=" + chestNpcId + ")");
+                        lastCleanStatus = "Chưa " + (toBox ? "cất được " : "lấy được ") + initName +
+                            " (map " + houseMap + ", npc=" + chestNpcId + (chestNpcName.isEmpty() ? "" : ":" + chestNpcName) +
+                            ", slot=" + (finalSlot + 1) + ", túi trống=" + bagFreeNow + ", rương trống=" + boxFreeNow + ").";
+                        System.out.println("[BOX_TRANSFER] Server did not move " + direction + " slot=" + (finalSlot + 1) +
+                            " (" + initName + ", tid=" + initTid + ", npc=" + chestNpcId + "/" + chestNpcName +
+                            ", menu=[" + menuDiag + "], bagFree=" + bagFreeNow + ", boxFree=" + boxFreeNow +
+                            ", srcQty=" + srcTotalBefore + "->" + srcTotalAfter +
+                            ", dstQty=" + dstTotalBefore + "->" + dstTotalAfter + ")");
                     }
 
                     // Goback to previous map & zone immediately
@@ -5138,6 +5351,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             long retDeadline = System.currentTimeMillis() + 16000L;
                             while (running && System.currentTimeMillis() < retDeadline) {
                                 Thread.sleep(600);
+                                checkAndUnstickXmap();
                                 int nm = (fH != null) ? fH.getInt(null) : -1;
                                 if (nm == returnMap) {
                                     executeModAction("k" + returnZone);
@@ -5157,6 +5371,717 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             }
         }, "NRO-BoxTransfer-Worker");
         t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    private static int getItemQtySafe(Object item) {
+        if (item == null) return 0;
+        try {
+            Field fQty = getTypedField(item.getClass(), "jt", int.class);
+            int q = (fQty != null) ? fQty.getInt(item) : 1;
+            return (q > 0) ? q : 1;
+        } catch (Throwable ignored) { return 1; }
+    }
+
+    private static int getItemTypeSafe(Object item) {
+        if (item == null) return -1;
+        try {
+            Field fTpl = getTypedFieldByTypeName(item.getClass(), "a", "nro.cH");
+            Object tpl = (fTpl != null) ? fTpl.get(item) : null;
+            Field fType = (tpl != null) ? getTypedField(tpl.getClass(), "aJ", byte.class) : null;
+            return (fType != null) ? fType.getByte(tpl) : -1;
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    private static int countFreeSlots(Object[] arr) {
+        if (arr == null) return -1;
+        int free = 0;
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] == null) free++;
+        }
+        return free;
+    }
+
+    private static int countItemTemplateQty(Object[] arr, int templateId) {
+        if (arr == null || templateId < 0) return 0;
+        int total = 0;
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] != null && getItemTemplateIdSafe(arr[i]) == templateId) {
+                total += getItemQtySafe(arr[i]);
+            }
+        }
+        return total;
+    }
+
+    private static int findItemSlot(Object[] arr, int preferredSlot0, int templateId, int preferredQty) {
+        if (arr == null) return -1;
+        if (preferredSlot0 >= 0 && preferredSlot0 < arr.length && arr[preferredSlot0] != null) {
+            if (templateId < 0 || getItemTemplateIdSafe(arr[preferredSlot0]) == templateId) {
+                return preferredSlot0;
+            }
+        }
+        if (templateId < 0) return -1;
+        if (preferredQty > 0) {
+            for (int i = 0; i < arr.length; i++) {
+                if (arr[i] != null && getItemTemplateIdSafe(arr[i]) == templateId && getItemQtySafe(arr[i]) == preferredQty) {
+                    return i;
+                }
+            }
+        }
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] != null && getItemTemplateIdSafe(arr[i]) == templateId) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean canStackIntoDestination(Object[] dst, int templateId, int itemType, int srcQty) {
+        if (dst == null || templateId < 0) return false;
+        // Equipment slots (Áo/Quần/Găng/Giày/Rađa/Cải trang/Đeo lưng/Thú cưỡi/Ván bay/Giáp tập luyện) never stack
+        if ((itemType >= 0 && itemType <= 5) || itemType == 11 || itemType == 23 || itemType == 24 || itemType == 32) {
+            return false;
+        }
+        for (int i = 0; i < dst.length; i++) {
+            Object it = dst[i];
+            if (it == null || getItemTemplateIdSafe(it) != templateId) continue;
+            int dstQty = getItemQtySafe(it);
+            if (srcQty > 1 || dstQty > 1) return true;
+            if (itemType == 6 || itemType == 12 || itemType == 14 || itemType == 27 ||
+                itemType == 29 || itemType == 30 || itemType == 31) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isNpcMenuOpen() {
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            Field fMenu = (clsCr != null) ? getTypedFieldByTypeName(clsCr, "a", "nro.cL") : null;
+            Object menuObj = (fMenu != null) ? fMenu.get(null) : null;
+            if (menuObj == null) return false;
+            Field fShow = getTypedField(menuObj.getClass(), "aJ", boolean.class);
+            return (fShow != null) && fShow.getBoolean(menuObj);
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private static int readOpenNpcMenuIndex(String[] keywords, String[] diagOut) {
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            Field fMenu = (clsCr != null) ? getTypedFieldByTypeName(clsCr, "a", "nro.cL") : null;
+            Object menuObj = (fMenu != null) ? fMenu.get(null) : null;
+            if (menuObj == null) return -2;
+            Field fShow = getTypedField(menuObj.getClass(), "aJ", boolean.class);
+            if (fShow == null || !fShow.getBoolean(menuObj)) return -2;
+            Field fVec = getTypedFieldByTypeName(menuObj.getClass(), "t", "nro.cS");
+            Object rawVec = (fVec != null) ? fVec.get(menuObj) : null;
+            if (!(rawVec instanceof Vector)) return -2;
+            Vector mv = (Vector) rawVec;
+            StringBuilder msb = new StringBuilder();
+            int foundIdx = -1;
+            int bestKeyRank = Integer.MAX_VALUE;
+            for (int mi = 0; mi < mv.size(); mi++) {
+                Object cmdObj = mv.elementAt(mi);
+                if (cmdObj == null) continue;
+                String lbl = "";
+                Field fLbl = getTypedField(cmdObj.getClass(), "a", String.class);
+                if (fLbl != null && fLbl.get(cmdObj) != null) {
+                    lbl = String.valueOf(fLbl.get(cmdObj));
+                } else {
+                    Field fLbl2 = getTypedField(cmdObj.getClass(), "J", String.class);
+                    if (fLbl2 != null && fLbl2.get(cmdObj) != null) lbl = String.valueOf(fLbl2.get(cmdObj));
+                }
+                if (msb.length() > 0) msb.append("|");
+                msb.append(mi).append(":").append(lbl.replace('\n', ' ').trim());
+                String lowLbl = lbl.toLowerCase(Locale.ROOT);
+                if (keywords != null) {
+                    for (int ki = 0; ki < keywords.length && ki < bestKeyRank; ki++) {
+                        if (lowLbl.contains(keywords[ki])) {
+                            bestKeyRank = ki;
+                            foundIdx = mi;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (diagOut != null && diagOut.length > 0) diagOut[0] = msb.toString();
+            return foundIdx;
+        } catch (Throwable ignored) { return -2; }
+    }
+
+    private static void closeNpcMenuSafely() {
+        try {
+            Class<?> clsCL = getGameClass("nro.cL");
+            Method mHx = (clsCL != null) ? getTypedMethod(clsCL, "hX", true, void.class) : null;
+            if (mHx != null) mHx.invoke(null);
+        } catch (Throwable ignored) {}
+    }
+
+    private static String getTodayVnDate() {
+        java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        sdf.setTimeZone(TimeZone.getTimeZone("GMT+7"));
+        return sdf.format(new Date());
+    }
+
+    private static String sanitizeFreeCharmKeywords(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
+        if (cleaned.length() > 240) cleaned = cleaned.substring(0, 240).trim();
+        return cleaned;
+    }
+
+    private static boolean isFreeCharmTodayClaimed() {
+        String today = getTodayVnDate();
+        return today.equals(freeCharmLastDay);
+    }
+
+    private static String readActiveDialogTextSafe() {
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            Field fCurDlg = (clsCr != null) ? getTypedFieldByTypeName(clsCr, "a", "nro.bR") : null;
+            Object dlg = (fCurDlg != null) ? fCurDlg.get(null) : null;
+            return (dlg != null) ? extractDialogText(dlg) : "";
+        } catch (Throwable ignored) { return ""; }
+    }
+
+    private static int getTotalGoldSafe() {
+        try {
+            Object myChar = getMyChar();
+            if (myChar == null) return -1;
+            Field fGold = getTypedField(myChar.getClass(), "av", long.class);
+            if (fGold != null) {
+                long g = fGold.getLong(myChar);
+                return (g > Integer.MAX_VALUE) ? Integer.MAX_VALUE : (int) g;
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static List<String> buildFreeCharmKeywords(String overrideKw, String[] defaults) {
+        List<String> keys = new ArrayList<String>();
+        String src = (overrideKw != null && !overrideKw.trim().isEmpty()) ? overrideKw : freeCharmKeywords;
+        if (src != null && !src.trim().isEmpty()) {
+            String[] parts = src.split("[,;|]");
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim().toLowerCase(Locale.ROOT);
+                if (!p.isEmpty() && !keys.contains(p)) keys.add(p);
+            }
+        }
+        if (defaults != null) {
+            for (int i = 0; i < defaults.length; i++) {
+                String d = defaults[i].toLowerCase(Locale.ROOT);
+                if (!keys.contains(d)) keys.add(d);
+            }
+        }
+        return keys;
+    }
+
+    private static boolean isUnsafeCharmMenuLabel(String lowLbl) {
+        if (lowLbl == null || lowLbl.isEmpty()) return true;
+        String[] hardBlocked = new String[] {
+            "cửa hàng", "cua hang", "shop", "mua ", "mua\n", "nâng cấp", "nang cap",
+            "ép sao", "ep sao", "pha lê", "pha le", "chế tạo", "che tao", "võ đài", "vo dai",
+            "đấu trường", "dau truong", "bông tai", "bong tai", "giải tán", "giai tan",
+            "từ chối", "tu choi", "đóng", "dong", "thoát", "thoat", "quay lại", "quay lai",
+            "hủy", "huy", "mở rộng", "mo rong", "mở khóa", "mo khoa"
+        };
+        for (int i = 0; i < hardBlocked.length; i++) {
+            if (lowLbl.contains(hardBlocked[i])) return true;
+        }
+        if (lowLbl.equals("mua")) return true;
+        boolean explicitFree = lowLbl.contains("miễn phí") || lowLbl.contains("mien phi") ||
+            lowLbl.contains("0 ngọc") || lowLbl.contains("0 ngoc") ||
+            lowLbl.contains("0 vàng") || lowLbl.contains("0 vang") || lowLbl.contains("free");
+        if (!explicitFree) {
+            if (lowLbl.contains("ngọc") || lowLbl.contains("ngoc") ||
+                lowLbl.contains("vàng") || lowLbl.contains("vang") ||
+                lowLbl.contains("hồng ngọc") || lowLbl.contains("hong ngoc")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int readSafeFreeCharmMenuIndex(List<String> keywords, String[] diagOut) {
+        try {
+            Class<?> clsCr = getGameClass("nro.cr");
+            Field fMenu = (clsCr != null) ? getTypedFieldByTypeName(clsCr, "a", "nro.cL") : null;
+            Object menuObj = (fMenu != null) ? fMenu.get(null) : null;
+            if (menuObj == null) return -2;
+            Field fShow = getTypedField(menuObj.getClass(), "aJ", boolean.class);
+            if (fShow == null || !fShow.getBoolean(menuObj)) return -2;
+            Field fVec = getTypedFieldByTypeName(menuObj.getClass(), "t", "nro.cS");
+            Object rawVec = (fVec != null) ? fVec.get(menuObj) : null;
+            if (!(rawVec instanceof Vector)) return -2;
+            Vector mv = (Vector) rawVec;
+            StringBuilder msb = new StringBuilder();
+            int foundIdx = -1;
+            int bestRank = Integer.MAX_VALUE;
+            for (int mi = 0; mi < mv.size(); mi++) {
+                Object cmdObj = mv.elementAt(mi);
+                if (cmdObj == null) continue;
+                String lbl = "";
+                Field fLbl = getTypedField(cmdObj.getClass(), "a", String.class);
+                if (fLbl != null && fLbl.get(cmdObj) != null) {
+                    lbl = String.valueOf(fLbl.get(cmdObj));
+                } else {
+                    Field fLbl2 = getTypedField(cmdObj.getClass(), "J", String.class);
+                    if (fLbl2 != null && fLbl2.get(cmdObj) != null) lbl = String.valueOf(fLbl2.get(cmdObj));
+                }
+                String cleanLbl = lbl.replace('\n', ' ').replace('\r', ' ').trim();
+                if (msb.length() > 0) msb.append("|");
+                msb.append(mi).append(":").append(cleanLbl);
+                String lowLbl = cleanLbl.toLowerCase(Locale.ROOT);
+                if (isUnsafeCharmMenuLabel(lowLbl)) continue;
+                for (int ki = 0; ki < keywords.size() && ki < bestRank; ki++) {
+                    if (lowLbl.contains(keywords.get(ki))) {
+                        bestRank = ki;
+                        foundIdx = mi;
+                        break;
+                    }
+                }
+            }
+            if (diagOut != null && diagOut.length > 0) diagOut[0] = msb.toString();
+            return foundIdx;
+        } catch (Throwable ignored) { return -2; }
+    }
+
+    private static boolean isAlreadyClaimedText(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String l = text.toLowerCase(Locale.ROOT);
+        return l.contains("đã nhận") || l.contains("da nhan") ||
+               l.contains("quay lại ngày mai") || l.contains("quay lai ngay mai") ||
+               l.contains("hết lượt") || l.contains("het luot") ||
+               l.contains("hôm nay bạn đã") || l.contains("hom nay ban da");
+    }
+
+    private static boolean isCostWarningDialog(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String l = text.toLowerCase(Locale.ROOT);
+        boolean free = l.contains("miễn phí") || l.contains("mien phi") || l.contains("0 ngọc") || l.contains("0 vàng");
+        if (free) return false;
+        return l.contains("ngọc") || l.contains("ngoc") || l.contains("vàng") || l.contains("vang") ||
+               l.contains("tốn") || l.contains("ton ") || l.contains("trừ") || l.contains("mua");
+    }
+
+    private static boolean isClaimSuccessDialog(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String l = text.toLowerCase(Locale.ROOT);
+        return l.contains("nhận được") || l.contains("nhan duoc") ||
+               l.contains("nhận thành công") || l.contains("nhan thanh cong") ||
+               l.contains("chúc mừng") || l.contains("chuc mung") ||
+               l.contains("thành công") || l.contains("thanh cong") ||
+               l.contains("tặng") || (l.contains("bùa") && (l.contains("giờ") || l.contains("phút") || l.contains("1h")));
+    }
+
+    private static String extractMenuLabelAt(String diag, int targetIdx) {
+        if (diag == null || diag.isEmpty() || targetIdx < 0) return "";
+        String prefix = targetIdx + ":";
+        String[] parts = diag.split("\\|");
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i].startsWith(prefix)) {
+                return parts[i].substring(prefix.length()).trim();
+            }
+        }
+        return "";
+    }
+
+    private static boolean isExplicitFreeCharmLabel(String lowLbl, String kwOverride) {
+        if (lowLbl == null || lowLbl.isEmpty()) return false;
+        if (lowLbl.contains("bùa miễn phí") || lowLbl.contains("bua mien phi") ||
+            lowLbl.contains("nhận bùa") || lowLbl.contains("nhan bua") ||
+            lowLbl.contains("miễn phí") || lowLbl.contains("mien phi") ||
+            lowLbl.contains("điểm danh") || lowLbl.contains("diem danh")) {
+            return true;
+        }
+        String src = (kwOverride != null && !kwOverride.trim().isEmpty()) ? kwOverride : freeCharmKeywords;
+        if (src != null && !src.trim().isEmpty()) {
+            String[] parts = src.split("[,;|]");
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim().toLowerCase(Locale.ROOT);
+                if (!p.isEmpty() && lowLbl.contains(p)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static int countOccupiedBagSlots(Object myChar) {
+        if (myChar == null) return -1;
+        try {
+            Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+            Object raw = (fBag != null) ? fBag.get(myChar) : null;
+            if (!(raw instanceof Object[])) return -1;
+            Object[] arr = (Object[]) raw;
+            int total = 0;
+            for (int i = 0; i < arr.length; i++) {
+                if (arr[i] != null) total += getItemQtySafe(arr[i]);
+            }
+            return total;
+        } catch (Throwable ignored) { return -1; }
+    }
+
+    // Travel to Bà Hạt Mít at Vách núi Aru/Moori/Kakarot (Map 42 + gender), click safe free-charm menu
+    // (1-2 steps, strictly blocking paid/upgrade/arena options), persist daily GMT+7 claim marker, then return to farm map.
+    public static synchronized boolean startClaimFreeCharmWorker(final boolean manual, final String keywordOverride) {
+        if (claimingFreeCharm || buyingTdlt || cleaningBag) {
+            lastFreeCharmStatus = "Đang bận tác vụ khác (nhận bùa / mua TDLT / dọn đồ).";
+            return false;
+        }
+        if (!isMidletLoaded() || getMyChar() == null) {
+            lastFreeCharmStatus = "Chưa vào trong game.";
+            return false;
+        }
+        try {
+            Class<?> clsF = getGameClass("nro.F");
+            if (clsF != null) {
+                Method mDead = getTypedMethod(clsF, "d", true, boolean.class);
+                if (mDead != null && Boolean.TRUE.equals(mDead.invoke(null))) {
+                    lastFreeCharmStatus = "Nhân vật đang chết, tạm hoãn nhận bùa miễn phí.";
+                    return false;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        final String today = getTodayVnDate();
+        if (!manual && today.equals(freeCharmLastDay)) {
+            return false;
+        }
+        long now = System.currentTimeMillis();
+        if (!manual && lastFreeCharmFailMs > 0L && (now - lastFreeCharmFailMs < 600000L)) {
+            return false;
+        }
+
+        final String kwSnap = sanitizeFreeCharmKeywords(keywordOverride);
+        claimingFreeCharm = true;
+        claimingFreeCharmSinceMs = now;
+        freeCharmPendingAfterReconnect = false;
+        lastFreeCharmStatus = "Đang bay tới Bà Hạt Mít (Vách núi) để nhận bùa miễn phí...";
+
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                int returnMap = -1;
+                int returnZone = -1;
+                try {
+                    Object myChar = getMyChar();
+                    if (myChar == null) return;
+                    int gender = 0;
+                    Field fGender = getTypedField(myChar.getClass(), "hH", int.class);
+                    if (fGender != null) {
+                        int g = fGender.getInt(myChar);
+                        if (g >= 0 && g <= 2) gender = g;
+                    }
+                    int targetMap = 42 + gender; // 42: Vách núi Aru, 43: Vách núi Moori, 44: Vách núi Kakarot
+
+                    Class<?> clsAv = getGameClass("nro.av");
+                    Class<?> clsCt = getGameClass("nro.ct");
+                    Class<?> clsF = getGameClass("nro.F");
+                    Class<?> clsAm = getGameClass("nro.am");
+                    Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
+                    Field fJ = (clsAv != null) ? getTypedField(clsAv, "j", int.class) : null;
+                    int origMap = (fH != null) ? fH.getInt(null) : -1;
+                    int origZone = (fJ != null) ? fJ.getInt(null) : -1;
+                    returnMap = (autoFarmMap >= 0) ? autoFarmMap : origMap;
+                    returnZone = (autoFarmZone >= 0) ? autoFarmZone : origZone;
+
+                    pauseAutoForTravel(targetMap);
+                    int curMap = origMap;
+                    if (curMap != targetMap) {
+                        System.out.println("[FREE_CHARM] Traveling from map " + curMap + " -> Map " + targetMap + " (Bà Hạt Mít)...");
+                        if (!travelToMap(targetMap)) {
+                            lastFreeCharmFailMs = System.currentTimeMillis();
+                            lastFreeCharmStatus = "Chưa kích hoạt được Xmap tới Map " + targetMap + ".";
+                            return;
+                        }
+                        long deadline = System.currentTimeMillis() + 35000L;
+                        boolean retriedTravel = false;
+                        while (running && System.currentTimeMillis() < deadline) {
+                            Thread.sleep(600);
+                            checkAndUnstickXmap();
+                            curMap = (fH != null) ? fH.getInt(null) : -1;
+                            if (curMap == targetMap) break;
+                            Class<?> cls_f = getGameClass("nro.f");
+                            Field fE = (cls_f != null) ? getTypedField(cls_f, "e", boolean.class) : null;
+                            if (!retriedTravel && fE != null && !fE.getBoolean(null)) {
+                                retriedTravel = true;
+                                travelToMap(targetMap);
+                            }
+                        }
+                    }
+                    if (curMap != targetMap) {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Chưa tới được Map " + targetMap + " sau 35s (đang ở map " + curMap + ").";
+                        return;
+                    }
+
+                    // Poll for Bà Hạt Mít NPC (name contains "hạt mít"/"hat mit", then templateId == 21)
+                    int npcId = -1;
+                    String npcName = "";
+                    Object npcObj = null;
+                    int npcX = -1, npcY = -1;
+                    StringBuilder npcListSb = new StringBuilder();
+                    Field fNpcs = (clsCt != null) ? getTypedFieldByTypeName(clsCt, "aa", "nro.cS") : null;
+                    long npcDeadline = System.currentTimeMillis() + 3500L;
+                    while (running) {
+                        try {
+                            npcListSb.setLength(0);
+                            Vector npcs = (fNpcs != null) ? (Vector) fNpcs.get(null) : null;
+                            if (npcs != null && npcs.size() > 0) {
+                                int id21Id = -1, id21X = -1, id21Y = -1;
+                                String id21Name = "";
+                                Object id21Obj = null;
+                                for (int i = 0; i < npcs.size(); i++) {
+                                    Object npc = npcs.elementAt(i);
+                                    if (npc == null) continue;
+                                    Field fTpl = getTypedFieldByTypeName(npc.getClass(), "a", "nro.cW");
+                                    Object tpl = (fTpl != null) ? fTpl.get(npc) : null;
+                                    Field fId = (tpl != null) ? getTypedField(tpl.getClass(), "bA", int.class) : null;
+                                    Field fNm = (tpl != null) ? getTypedField(tpl.getClass(), "a", String.class) : null;
+                                    int nid = (fId != null) ? fId.getInt(tpl) : -1;
+                                    String nm = (fNm != null && fNm.get(tpl) != null) ? String.valueOf(fNm.get(tpl)) : "";
+                                    if (npcListSb.length() > 0) npcListSb.append(",");
+                                    npcListSb.append(nid).append(":").append(nm);
+                                    Field fNx = getTypedField(npc.getClass(), "gv", int.class);
+                                    Field fNy = getTypedField(npc.getClass(), "gA", int.class);
+                                    int nx = (fNx != null) ? fNx.getInt(npc) : -1;
+                                    int ny = (fNy != null) ? fNy.getInt(npc) : -1;
+                                    String lowNm = nm.toLowerCase(Locale.ROOT);
+                                    if (lowNm.contains("hạt mít") || lowNm.contains("hat mit")) {
+                                        npcObj = npc; npcId = nid; npcName = nm; npcX = nx; npcY = ny;
+                                        break;
+                                    }
+                                    if (nid == 21 && id21Obj == null) {
+                                        id21Obj = npc; id21Id = nid; id21Name = nm; id21X = nx; id21Y = ny;
+                                    }
+                                }
+                                if (npcObj == null && id21Obj != null) {
+                                    npcObj = id21Obj; npcId = id21Id; npcName = id21Name; npcX = id21X; npcY = id21Y;
+                                }
+                                if (npcObj != null) break;
+                            }
+                        } catch (Throwable ignored) {}
+                        if (System.currentTimeMillis() >= npcDeadline) break;
+                        Thread.sleep(200);
+                    }
+                    if (npcObj == null || npcId < 0) {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Không tìm thấy Bà Hạt Mít ở Map " + targetMap + " [npcs=" + npcListSb.toString() + "].";
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                        return;
+                    }
+
+                    try {
+                        Field fNpcFocus = getTypedFieldByTypeName(myChar.getClass(), "c", "nro.cV");
+                        if (fNpcFocus != null) fNpcFocus.set(myChar, npcObj);
+                    } catch (Throwable ignored) {}
+                    try {
+                        Method mTp = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
+                        if (mTp != null && npcX >= 0 && npcY >= 0) {
+                            mTp.invoke(null, Integer.valueOf(npcX), Integer.valueOf(npcY));
+                            Thread.sleep(450);
+                        }
+                    } catch (Throwable ignored) {}
+
+                    Method mAmA = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
+                    Object amInst = (mAmA != null) ? mAmA.invoke(null) : null;
+                    Method mOpenNpc = (clsAm != null) ? getTypedMethod(clsAm, "Q", false, void.class, int.class) : null;
+                    Method mConfirmMenu = (clsAm != null) ? getTypedMethod(clsAm, "a", false, void.class, short.class, byte.class) : null;
+                    if (amInst == null || mOpenNpc == null || mConfirmMenu == null) {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Không tìm thấy hàm mở/chọn menu NPC (nro.am).";
+                        return;
+                    }
+
+                    int gemsBefore = getTotalGemsSafe();
+                    int goldBefore = getTotalGoldSafe();
+                    int bagQtyBefore = countOccupiedBagSlots(myChar);
+
+                    closeNpcMenuSafely();
+                    try { dismissDialog(); } catch (Throwable ignored) {}
+                    mOpenNpc.invoke(amInst, Integer.valueOf(npcId));
+
+                    long openDeadline = System.currentTimeMillis() + 2000L;
+                    boolean menuOpened = false;
+                    String dlgText = "";
+                    while (running && System.currentTimeMillis() < openDeadline) {
+                        Thread.sleep(150);
+                        if (isNpcMenuOpen()) {
+                            menuOpened = true;
+                            break;
+                        }
+                        dlgText = readActiveDialogTextSafe();
+                        if (!dlgText.isEmpty()) break;
+                    }
+
+                    if (!menuOpened) {
+                        if (isAlreadyClaimedText(dlgText)) {
+                            freeCharmLastDay = today;
+                            saveAutoFarmState();
+                            lastFreeCharmFailMs = 0L;
+                            lastFreeCharmStatus = "Hôm nay đã nhận bùa miễn phí (" + today + ").";
+                            return;
+                        }
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Không mở được menu Bà Hạt Mít ở Map " + targetMap + (dlgText.isEmpty() ? "." : " [dlg=" + dlgText + "]");
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                        return;
+                    }
+
+                    List<String> step1Keys = buildFreeCharmKeywords(kwSnap, new String[] {
+                        "bùa miễn phí", "bua mien phi", "nhận bùa", "nhan bua",
+                        "miễn phí", "mien phi", "điểm danh", "diem danh",
+                        "quà hằng ngày", "qua hang ngay", "quà hàng ngày", "qua hang ngay",
+                        "quà ngày", "qua ngay", "phần thưởng", "phan thuong"
+                    });
+                    List<String> step2Keys = buildFreeCharmKeywords(kwSnap, new String[] {
+                        "bùa miễn phí", "bua mien phi", "nhận bùa", "nhan bua",
+                        "miễn phí", "mien phi", "nhận ngay", "nhan ngay",
+                        "nhận", "nhan", "đồng ý", "dong y", "xác nhận", "xac nhan"
+                    });
+
+                    boolean explicitFreeAction = false;
+                    String[] diag1 = new String[] { "" };
+                    int idx1 = readSafeFreeCharmMenuIndex(step1Keys, diag1);
+                    if (idx1 < 0) {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Chưa khớp mục nhận bùa miễn phí ở menu Bà Hạt Mít. [menu=" + diag1[0] + "]";
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                        return;
+                    }
+                    String chosenLbl = extractMenuLabelAt(diag1[0], idx1).toLowerCase(Locale.ROOT);
+                    explicitFreeAction = isExplicitFreeCharmLabel(chosenLbl, kwSnap);
+
+                    closeNpcMenuSafely();
+                    mConfirmMenu.invoke(amInst, Short.valueOf((short) npcId), Byte.valueOf((byte) idx1));
+
+                    // Wait for Step 2 submenu, dialog response, or bag/gem delta
+                    boolean step2Opened = false;
+                    dlgText = "";
+                    long step1Wait = System.currentTimeMillis() + 1800L;
+                    while (running && System.currentTimeMillis() < step1Wait) {
+                        Thread.sleep(150);
+                        if (isNpcMenuOpen()) {
+                            step2Opened = true;
+                            break;
+                        }
+                        dlgText = readActiveDialogTextSafe();
+                        if (!dlgText.isEmpty()) break;
+                    }
+
+                    String diag2Str = "";
+                    if (step2Opened) {
+                        String[] diag2 = new String[] { "" };
+                        int idx2 = readSafeFreeCharmMenuIndex(step2Keys, diag2);
+                        diag2Str = diag2[0];
+                        if (idx2 < 0) {
+                            lastFreeCharmFailMs = System.currentTimeMillis();
+                            lastFreeCharmStatus = "Chưa khớp menu con bước 2 khi nhận bùa. [menu1=" + idx1 + ":" + diag1[0] + " | menu2=" + diag2Str + "]";
+                            System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                            return;
+                        }
+                        String chosenLbl2 = extractMenuLabelAt(diag2Str, idx2).toLowerCase(Locale.ROOT);
+                        if (isExplicitFreeCharmLabel(chosenLbl2, kwSnap)) explicitFreeAction = true;
+                        closeNpcMenuSafely();
+                        mConfirmMenu.invoke(amInst, Short.valueOf((short) npcId), Byte.valueOf((byte) idx2));
+                        long step2Wait = System.currentTimeMillis() + 1800L;
+                        while (running && System.currentTimeMillis() < step2Wait) {
+                            Thread.sleep(150);
+                            dlgText = readActiveDialogTextSafe();
+                            if (!dlgText.isEmpty()) break;
+                            int bagNow = countOccupiedBagSlots(myChar);
+                            if (bagQtyBefore >= 0 && bagNow > bagQtyBefore) break;
+                        }
+                    }
+
+                    if (isCostWarningDialog(dlgText)) {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Cảnh báo: hộp thoại yêu cầu chi phí nên đã hủy tự động! [dlg=" + dlgText + "]";
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                        return;
+                    }
+
+                    int gemsAfter = getTotalGemsSafe();
+                    int goldAfter = getTotalGoldSafe();
+                    int bagQtyAfter = countOccupiedBagSlots(myChar);
+                    if (gemsBefore >= 0 && gemsAfter >= 0 && gemsAfter < gemsBefore) {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Cảnh báo: ngọc giảm (" + gemsBefore + " -> " + gemsAfter + "), tạm dừng tự nhận! [menu1=" + diag1[0] + "]";
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                        return;
+                    }
+
+                    boolean rewardSignal = isClaimSuccessDialog(dlgText) ||
+                        (bagQtyBefore >= 0 && bagQtyAfter > bagQtyBefore) ||
+                        (goldBefore >= 0 && goldAfter > goldBefore);
+                    if (isAlreadyClaimedText(dlgText)) {
+                        freeCharmLastDay = today;
+                        saveAutoFarmState();
+                        lastFreeCharmFailMs = 0L;
+                        lastFreeCharmStatus = "Hôm nay đã nhận bùa miễn phí trước đó (" + today + ").";
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus + " [dlg=" + dlgText + "]");
+                    } else if (rewardSignal || (explicitFreeAction && dlgText.isEmpty())) {
+                        freeCharmLastDay = today;
+                        saveAutoFarmState();
+                        lastFreeCharmFailMs = 0L;
+                        lastFreeCharmStatus = (rewardSignal ? "Đã nhận bùa miễn phí tại Map " : "Đã bấm nhận bùa miễn phí (chờ hiệu lực buff) tại Map ") +
+                            targetMap + " (" + today + ")" + (dlgText.isEmpty() ? "." : ": " + dlgText);
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus +
+                            " [npc=" + npcId + "/" + npcName + ", menu1=" + idx1 + ":" + diag1[0] +
+                            (diag2Str.isEmpty() ? "" : ", menu2=" + diag2Str) +
+                            ", gems=" + gemsBefore + "->" + gemsAfter +
+                            ", bagQty=" + bagQtyBefore + "->" + bagQtyAfter + "]");
+                    } else {
+                        lastFreeCharmFailMs = System.currentTimeMillis();
+                        lastFreeCharmStatus = "Chưa xác nhận được kết quả nhận bùa miễn phí. [menu1=" + diag1[0] +
+                            (diag2Str.isEmpty() ? "" : ", menu2=" + diag2Str) +
+                            (dlgText.isEmpty() ? "" : ", dlg=" + dlgText) + "]";
+                        System.out.println("[FREE_CHARM] " + lastFreeCharmStatus);
+                    }
+                } catch (Throwable ex) {
+                    lastFreeCharmFailMs = System.currentTimeMillis();
+                    lastFreeCharmStatus = "Lỗi nhận bùa miễn phí: " + ex.getMessage();
+                    System.out.println("[FREE_CHARM] error: " + ex);
+                } finally {
+                    closeNpcMenuSafely();
+                    try { dismissDialog(); } catch (Throwable ignored) {}
+                    try {
+                        Class<?> clsAv = getGameClass("nro.av");
+                        Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
+                        int nowMap = (fH != null) ? fH.getInt(null) : -1;
+                        if (returnMap >= 0 && nowMap != returnMap && running) {
+                            System.out.println("[FREE_CHARM] Returning from map " + nowMap + " -> map " + returnMap + "...");
+                            if (travelToMap(returnMap)) {
+                                long retDeadline = System.currentTimeMillis() + 35000L;
+                                while (running && System.currentTimeMillis() < retDeadline) {
+                                    Thread.sleep(600);
+                                    checkAndUnstickXmap();
+                                    int nm = (fH != null) ? fH.getInt(null) : -1;
+                                    if (nm == returnMap) break;
+                                }
+                            }
+                        }
+                        if (autoFarmActive) {
+                            if (returnZone >= 0) {
+                                Class<?> clsAv2 = getGameClass("nro.av");
+                                Field fJ2 = (clsAv2 != null) ? getTypedField(clsAv2, "j", int.class) : null;
+                                int nz = (fJ2 != null) ? fJ2.getInt(null) : -1;
+                                if (nz != returnZone) {
+                                    executeModAction("k" + returnZone);
+                                    Thread.sleep(600);
+                                }
+                            }
+                            applyFarmModeFlags(autoFarmMode);
+                        }
+                    } catch (Throwable ignored) {}
+                    claimingFreeCharm = false;
+                    claimingFreeCharmSinceMs = 0L;
+                    lastWatchdogTravelMs = 0L;
+                }
+            }
+        }, "NRO-FreeCharm-Worker");
+        t.setDaemon(true);
+        claimFreeCharmThread = t;
         t.start();
         return true;
     }
@@ -5471,6 +6396,14 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     lastWatchdogTravelMs = 0L;
                     xmapStallMap = -1;
                     xmapStallSinceMs = 0L;
+                    // Queue daily free charm check right after maintenance reconnect settles
+                    freeCharmPendingAfterReconnect = true;
+                    lastFreeCharmFailMs = 0L;
+                    firstInGameForCharmMs = System.currentTimeMillis();
+                }
+
+                if (firstInGameForCharmMs == 0L) {
+                    firstInGameForCharmMs = System.currentTimeMillis();
                 }
 
                 if (!autoFarmActive) continue;
@@ -5489,9 +6422,32 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 setModFlag("sz", true);
                 setModFlag("checklag", true);
 
+                // Respect active FreeCharm-Worker trip to Bà Hạt Mít (Map 42/43/44)
+                if (claimingFreeCharm) {
+                    if (System.currentTimeMillis() - claimingFreeCharmSinceMs < 95000L) {
+                        checkAndUnstickXmap();
+                        continue;
+                    }
+                    claimingFreeCharm = false;
+                    claimingFreeCharmSinceMs = 0L;
+                    System.out.println("[WATCHDOG] FreeCharm-Worker exceeded 95s safety timeout; resuming watchdog.");
+                }
+
+                // Auto-claim daily free charm at Bà Hạt Mít once per GMT+7 day (including right after maintenance)
+                if (autoClaimFreeCharm && !buyingTdlt && !cleaningBag && !isFreeCharmTodayClaimed()) {
+                    long nowCharm = System.currentTimeMillis();
+                    boolean settled = (firstInGameForCharmMs > 0L && nowCharm - firstInGameForCharmMs >= 8000L);
+                    boolean retryReady = (lastFreeCharmFailMs == 0L || nowCharm - lastFreeCharmFailMs >= 600000L);
+                    if (settled && (freeCharmPendingAfterReconnect || retryReady)) {
+                        if (startClaimFreeCharmWorker(false, "")) {
+                            continue;
+                        }
+                    }
+                }
+
                 // Respect active bag-cleaning trip so watchdog never pulls the character back mid-sale
                 if (cleaningBag) {
-                    if (System.currentTimeMillis() - cleaningBagSinceMs < 35000L) {
+                    if (System.currentTimeMillis() - cleaningBagSinceMs < 65000L) {
                         continue;
                     }
                     cleaningBag = false;
@@ -6082,6 +7038,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     status.put("buying_tdlt", buyingTdlt);
                     status.put("tdlt_minutes", Math.max(0, getActiveTdltMinutes()));
                     status.put("last_tdlt_status", lastTdltStatus != null ? lastTdltStatus : "");
+                    status.put("auto_claim_free_charm", autoClaimFreeCharm);
+                    status.put("claiming_free_charm", claimingFreeCharm);
+                    status.put("free_charm_keywords", freeCharmKeywords != null ? freeCharmKeywords : "");
+                    status.put("free_charm_last_day", freeCharmLastDay != null ? freeCharmLastDay : "");
+                    status.put("free_charm_claimed_today", isFreeCharmTodayClaimed());
+                    status.put("last_free_charm_status", lastFreeCharmStatus != null ? lastFreeCharmStatus : "");
                     status.put("auto_clean_bag", autoCleanBag);
                     status.put("cleaning_bag", cleaningBag);
                     status.put("bag_cleaned_count", bagCleanedCount);
@@ -6810,6 +7772,35 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         } else {
                             statusCode = 400;
                             jsonResp = "{\"status\": \"error\", \"buying\": false, \"error\": \"" + escapeJson(lastTdltStatus) + "\"}";
+                        }
+                    } else if (path.equals("/api/game/set_auto_claim_free_charm")) {
+                        String enStr = params.get("enabled");
+                        if (enStr != null && !enStr.trim().isEmpty()) {
+                            String es = enStr.trim().toLowerCase(Locale.ROOT);
+                            if ("0".equals(es) || "false".equals(es) || "off".equals(es)) {
+                                autoClaimFreeCharm = false;
+                            } else if ("1".equals(es) || "true".equals(es) || "on".equals(es)) {
+                                autoClaimFreeCharm = true;
+                                lastFreeCharmFailMs = 0L;
+                            }
+                        }
+                        if (params.containsKey("keywords")) {
+                            freeCharmKeywords = sanitizeFreeCharmKeywords(params.get("keywords"));
+                            lastFreeCharmFailMs = 0L;
+                        }
+                        saveAutoFarmState();
+                        jsonResp = "{\"status\": \"ok\", \"auto_claim_free_charm\": " + autoClaimFreeCharm +
+                                   ", \"free_charm_keywords\": \"" + escapeJson(freeCharmKeywords) +
+                                   "\", \"free_charm_last_day\": \"" + escapeJson(freeCharmLastDay) +
+                                   "\", \"free_charm_claimed_today\": " + isFreeCharmTodayClaimed() + "}";
+                    } else if (path.equals("/api/game/claim_free_charm")) {
+                        String kwOverride = params.get("keywords");
+                        boolean started = startClaimFreeCharmWorker(true, kwOverride != null ? kwOverride : "");
+                        if (started) {
+                            jsonResp = "{\"status\": \"ok\", \"claiming\": true, \"message\": \"" + escapeJson(lastFreeCharmStatus) + "\"}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"claiming\": false, \"error\": \"" + escapeJson(lastFreeCharmStatus) + "\"}";
                         }
                     } else if (path.equals("/api/game/trash_set")) {
                         String idStr = params.get("id");

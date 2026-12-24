@@ -2535,6 +2535,58 @@ def handle_buy_tdlt():
     except Exception as e:
         return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
 
+@app.route('/api/set_auto_claim_free_charm', methods=['POST'])
+def handle_set_auto_claim_free_charm():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    params = []
+    if "enabled" in data:
+        raw_en = data.get("enabled")
+        if isinstance(raw_en, bool):
+            params.append(f"enabled={'on' if raw_en else 'off'}")
+        else:
+            en_str = str(raw_en or "").strip().lower()
+            if en_str not in ("on", "off", "true", "false", "1", "0"):
+                return jsonify({"error": "Trạng thái tự nhận bùa miễn phí không hợp lệ."}), 400
+            params.append(f"enabled={urllib.parse.quote(en_str)}")
+    if "keywords" in data and data.get("keywords") is not None:
+        kw = str(data.get("keywords")).replace("\r", " ").replace("\n", " ").strip()[:240]
+        params.append(f"keywords={urllib.parse.quote(kw)}")
+    qs = f"?{'&'.join(params)}" if params else ""
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/set_auto_claim_free_charm{qs}"
+        res_data = bridge_call(url, timeout=3.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": (res_data.get("error") if isinstance(res_data, dict) else None) or "Không lưu được cài đặt tự nhận bùa miễn phí."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
+@app.route('/api/claim_free_charm', methods=['POST'])
+def handle_claim_free_charm():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    params = []
+    if "keywords" in data and data.get("keywords") is not None:
+        kw = str(data.get("keywords")).replace("\r", " ").replace("\n", " ").strip()[:240]
+        if kw:
+            params.append(f"keywords={urllib.parse.quote(kw)}")
+    qs = f"?{'&'.join(params)}" if params else ""
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/claim_free_charm{qs}"
+        res_data = bridge_call(url, timeout=4.0, retries=2)
+        if not isinstance(res_data, dict):
+            return jsonify({"error": "Không nhận được phản hồi từ GameBridge."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
 @app.route('/api/game_status', methods=['GET'])
 def handle_game_status():
     if not check_pin(request):
@@ -3969,6 +4021,11 @@ def get_logs():
             "buying_tdlt": st.get("buying_tdlt"),
             "tdlt_minutes": st.get("tdlt_minutes"),
             "last_tdlt_status": st.get("last_tdlt_status"),
+            "auto_claim_free_charm": st.get("auto_claim_free_charm"),
+            "claiming_free_charm": st.get("claiming_free_charm"),
+            "free_charm_claimed_today": st.get("free_charm_claimed_today"),
+            "free_charm_last_day": st.get("free_charm_last_day"),
+            "last_free_charm_status": st.get("last_free_charm_status"),
             "char_name": st.get("char_name"),
             "server_num": st.get("server_num"),
             "server_name": st.get("server_name"),
