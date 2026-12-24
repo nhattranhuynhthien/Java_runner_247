@@ -4552,7 +4552,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             lastCleanStatus = "Đang đi nhận bùa miễn phí, tạm chờ dọn đồ...";
             return true;
         }
-        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 65000L)) {
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 75000L)) {
             lastCleanStatus = "Đang xử lý dọn đồ / chuyển rương...";
             return true;
         }
@@ -4984,7 +4984,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 : "Đang đi nhận bùa miễn phí, vui lòng chờ vài giây.";
             return false;
         }
-        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 65000L)) {
+        if (cleaningBag && (System.currentTimeMillis() - cleaningBagSinceMs < 75000L)) {
             lastBoxTransferError = "Đang xử lý dọn đồ hoặc chuyển rương khác, vui lòng chờ vài giây.";
             return false;
         }
@@ -5105,6 +5105,14 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         lastCleanStatus = "Chưa về được nhà (Map " + houseMap + ", đang ở Map " + curMap + ").";
                         return;
                     }
+                    // Stop Xmap immediately and let house map entry settle (TeaMobi rejects GET_ITEM/cmd -40 during transition)
+                    stopXmap();
+                    pauseAutoForTravel(houseMap);
+                    if (traveledToHouse) {
+                        Thread.sleep(3000L);
+                    } else {
+                        Thread.sleep(500L);
+                    }
 
                     // Wait for chest NPC inside house map (prefer name containing "rương"/"ruong", then templateId == 3)
                     int chestNpcId = -1;
@@ -5207,7 +5215,19 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         "rương đồ", "ruong do", "rương", "ruong", "lấy đồ", "lay do"
                     };
 
-                    for (int attempt = 0; attempt < 2 && !confirmed && running; attempt++) {
+                    for (int attempt = 0; attempt < (traveledToHouse ? 3 : 2) && !confirmed && running; attempt++) {
+                        if (attempt > 0) {
+                            Thread.sleep(1800L);
+                            try {
+                                if (chestNpcObj != null && npcX >= 0 && npcY >= 0) {
+                                    Method mTpRetry = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
+                                    if (mTpRetry != null) {
+                                        mTpRetry.invoke(null, Integer.valueOf(npcX), Integer.valueOf(npcY));
+                                        Thread.sleep(500L);
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                        }
                         if (chestNpcId >= 0 && mOpenNpc != null) {
                             closeNpcMenuSafely();
                             Object boxRefBeforeOpen = (fBoxField != null) ? fBoxField.get(myChar) : null;
@@ -5334,11 +5354,20 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         System.out.println("[BOX_TRANSFER] Aborted " + direction + ": " + earlyFailMsg +
                             " (map=" + houseMap + ", npc=" + chestNpcId + "/" + chestNpcName + ", menu=" + menuDiag + ")");
                     } else {
+                        int failCx = -1, failCy = -1;
+                        try {
+                            Field fCx = getTypedField(myChar.getClass(), "gv", int.class);
+                            Field fCy = getTypedField(myChar.getClass(), "gA", int.class);
+                            if (fCx != null) failCx = fCx.getInt(myChar);
+                            if (fCy != null) failCy = fCy.getInt(myChar);
+                        } catch (Throwable ignored) {}
                         lastCleanStatus = "Chưa " + (toBox ? "cất được " : "lấy được ") + initName +
-                            " (map " + houseMap + ", npc=" + chestNpcId + (chestNpcName.isEmpty() ? "" : ":" + chestNpcName) +
+                            " (map " + houseMap + ", pos=" + failCx + "," + failCy +
+                            ", npc=" + chestNpcId + (chestNpcName.isEmpty() ? "" : ":" + chestNpcName) + "@" + npcX + "," + npcY +
                             ", slot=" + (finalSlot + 1) + ", túi trống=" + bagFreeNow + ", rương trống=" + boxFreeNow + ").";
                         System.out.println("[BOX_TRANSFER] Server did not move " + direction + " slot=" + (finalSlot + 1) +
-                            " (" + initName + ", tid=" + initTid + ", npc=" + chestNpcId + "/" + chestNpcName +
+                            " (" + initName + ", tid=" + initTid + ", pos=" + failCx + "," + failCy +
+                            ", npc=" + chestNpcId + "/" + chestNpcName + "@" + npcX + "," + npcY +
                             ", menu=[" + menuDiag + "], bagFree=" + bagFreeNow + ", boxFree=" + boxFreeNow +
                             ", srcQty=" + srcTotalBefore + "->" + srcTotalAfter +
                             ", dstQty=" + dstTotalBefore + "->" + dstTotalAfter + ")");
@@ -5691,6 +5720,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static boolean isExplicitFreeCharmLabel(String lowLbl, String kwOverride) {
         if (lowLbl == null || lowLbl.isEmpty()) return false;
         if (lowLbl.contains("bùa miễn phí") || lowLbl.contains("bua mien phi") ||
+            lowLbl.contains("thưởng bùa") || lowLbl.contains("thuong bua") ||
             lowLbl.contains("nhận bùa") || lowLbl.contains("nhan bua") ||
             lowLbl.contains("miễn phí") || lowLbl.contains("mien phi") ||
             lowLbl.contains("điểm danh") || lowLbl.contains("diem danh")) {
@@ -5814,6 +5844,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         lastFreeCharmStatus = "Chưa tới được Map " + targetMap + " sau 35s (đang ở map " + curMap + ").";
                         return;
                     }
+                    stopXmap();
+                    Thread.sleep(1000L);
 
                     // Poll for Bà Hạt Mít NPC (name contains "hạt mít"/"hat mit", then templateId == 21)
                     int npcId = -1;
@@ -5929,6 +5961,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     }
 
                     List<String> step1Keys = buildFreeCharmKeywords(kwSnap, new String[] {
+                        "thưởng bùa 1h ngẫu nhiên", "thuong bua 1h ngau nhien",
+                        "thưởng bùa 1h", "thuong bua 1h", "thưởng bùa", "thuong bua",
+                        "bùa 1h ngẫu nhiên", "bua 1h ngau nhien",
                         "bùa miễn phí", "bua mien phi", "nhận bùa", "nhan bua",
                         "miễn phí", "mien phi", "điểm danh", "diem danh",
                         "quà hằng ngày", "qua hang ngay", "quà hàng ngày", "qua hang ngay",
@@ -6447,7 +6482,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                 // Respect active bag-cleaning trip so watchdog never pulls the character back mid-sale
                 if (cleaningBag) {
-                    if (System.currentTimeMillis() - cleaningBagSinceMs < 65000L) {
+                    if (System.currentTimeMillis() - cleaningBagSinceMs < 75000L) {
                         continue;
                     }
                     cleaningBag = false;
