@@ -554,6 +554,29 @@
                             </button>
                         </div>
 
+                        <!-- Auto-Buy TDLT at Map 5 (Santa) -->
+                        <div class="rounded-lg bg-slate-900/70 border border-white/10 p-2 flex flex-col gap-1.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-[10px] text-slate-300 font-semibold flex items-center gap-1.5">
+                                    <i class="fa-solid fa-cart-shopping text-[9px] text-amber-400"></i>
+                                    <span>Tự mua TDLT (Map 5 - Santa)</span>
+                                </span>
+                                <span id="tdlt-buff-label" class="text-[10px] font-mono text-slate-400">--</span>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <select id="sel-auto-buy-tdlt" class="flex-1 min-w-0 bg-slate-950 border border-white/10 rounded-md px-2 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-emerald-500/50">
+                                    <option value="auto">Tự động (khi Chỉ TDLT)</option>
+                                    <option value="on">Luôn bật (mọi chế độ)</option>
+                                    <option value="off">Tắt</option>
+                                </select>
+                                <input id="inp-tdlt-qty" type="number" min="1" max="20" value="1" title="Số lượng mỗi lần mua" class="w-12 bg-slate-950 border border-white/10 rounded-md px-1.5 py-1 text-[10px] text-center text-slate-200 focus:outline-none focus:border-emerald-500/50" />
+                                <button id="btn-buy-tdlt-now" type="button" class="px-2 py-1 rounded-md bg-amber-950/60 hover:bg-amber-900/60 text-amber-200 border border-amber-500/30 text-[10px] font-semibold whitespace-nowrap transition active:scale-95">
+                                    Mua ngay
+                                </button>
+                            </div>
+                            <div id="tdlt-buy-status" class="text-[9px] text-slate-400 truncate hidden"></div>
+                        </div>
+
                         <!-- Stop Auto Button -->
                         <button id="btn-stop-all-auto" class="w-full py-1.5 px-2 rounded-xl bg-slate-900 hover:bg-rose-950/40 hover:text-rose-300 hover:border-rose-500/40 text-slate-400 text-[11px] font-bold border border-white/10 active:scale-95 transition flex items-center justify-center gap-1.5" title="Dừng toàn bộ tự động và bật lại hình ảnh bình thường">
                             <i class="fa-solid fa-stop text-[10px]"></i>
@@ -662,7 +685,7 @@
                         <span id="inv-alert-text"></span>
                     </div>
                     <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-                        <label class="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer select-none hover:text-white" title="Khi hành trang còn <= 2 ô trống, tự bay về làng bán đồ rác thường (không bán SKH/đồ quý/đậu/ngọc)">
+                        <label class="flex items-center gap-1.5 text-[10px] text-slate-300 cursor-pointer select-none hover:text-white" title="Tự động dọn rác mỗi 30 phút hoặc khi hành trang còn <= 1 ô trống (không bán/vứt SKH, đồ SPL, đậu, ngọc)">
                             <input type="checkbox" id="inv-auto-clean" checked class="rounded bg-slate-950 border-white/20 text-cyan-500 focus:ring-0">
                             <span>Tự dọn rác giữ chỗ SKH</span>
                         </label>
@@ -2357,7 +2380,7 @@
                             timeoutMs: 8000
                         });
                         if (res.ok && res.data && res.data.status === 'ok') {
-                            showToast(enabled ? 'Đã bật tự dọn đồ rác khi gần đầy.' : 'Đã tắt tự dọn đồ rác.', enabled ? 'emerald' : 'slate');
+                            showToast(enabled ? 'Đã bật tự dọn đồ rác (mỗi 30 phút hoặc khi còn ≤ 1 ô trống).' : 'Đã tắt tự dọn đồ rác.', enabled ? 'emerald' : 'slate');
                             fetchStatus();
                         } else {
                             autoCleanChk.checked = !enabled;
@@ -2673,6 +2696,36 @@
                 if (autoTsBtn) {
                     autoTsBtn.classList.toggle('ring-1', tsActive && !tdltActive);
                     autoTsBtn.classList.toggle('ring-cyan-400', tsActive && !tdltActive);
+                }
+
+                // Sync Auto-Buy TDLT controls and status
+                const selAutoBuyTdlt = document.getElementById('sel-auto-buy-tdlt');
+                const inpTdltQty = document.getElementById('inp-tdlt-qty');
+                const btnBuyTdltNow = document.getElementById('btn-buy-tdlt-now');
+                const tdltBuffLbl = document.getElementById('tdlt-buff-label');
+                const tdltBuyStatus = document.getElementById('tdlt-buy-status');
+                if (selAutoBuyTdlt && document.activeElement !== selAutoBuyTdlt && typeof game.auto_buy_tdlt_pref === 'string') {
+                    selAutoBuyTdlt.value = game.auto_buy_tdlt_pref;
+                }
+                if (inpTdltQty && document.activeElement !== inpTdltQty && typeof game.tdlt_buy_qty === 'number') {
+                    inpTdltQty.value = String(game.tdlt_buy_qty);
+                }
+                if (btnBuyTdltNow) {
+                    btnBuyTdltNow.disabled = Boolean(game.buying_tdlt);
+                    btnBuyTdltNow.textContent = game.buying_tdlt ? 'Đang mua...' : 'Mua ngay';
+                    btnBuyTdltNow.classList.toggle('opacity-60', Boolean(game.buying_tdlt));
+                }
+                if (tdltBuffLbl && typeof game.tdlt_minutes === 'number') {
+                    tdltBuffLbl.textContent = game.tdlt_minutes > 0 ? `Còn ${game.tdlt_minutes}p` : 'Hết TDLT';
+                    tdltBuffLbl.className = game.tdlt_minutes > 0
+                        ? 'text-[10px] font-mono text-emerald-400'
+                        : 'text-[10px] font-mono text-slate-400';
+                }
+                if (tdltBuyStatus) {
+                    const msg = (game.last_tdlt_status || '').trim();
+                    tdltBuyStatus.textContent = msg;
+                    tdltBuyStatus.title = msg;
+                    tdltBuyStatus.classList.toggle('hidden', !msg);
                 }
             }
 
@@ -3243,6 +3296,56 @@
 
             if (btnAutoFarm) btnAutoFarm.addEventListener('click', () => runAutoFarm('all'));
             if (btnAutoTdlt) btnAutoTdlt.addEventListener('click', () => runAutoFarm('tdlt'));
+
+            // Auto-Buy TDLT (Map 5 - Santa) settings & 1-click buy
+            const selAutoBuyTdltCtrl = document.getElementById('sel-auto-buy-tdlt');
+            const inpTdltQtyCtrl = document.getElementById('inp-tdlt-qty');
+            const btnBuyTdltNowCtrl = document.getElementById('btn-buy-tdlt-now');
+            async function saveAutoBuyTdltSetting() {
+                const enabled = selAutoBuyTdltCtrl ? selAutoBuyTdltCtrl.value : 'auto';
+                const qtyRaw = inpTdltQtyCtrl ? parseInt(inpTdltQtyCtrl.value, 10) : 1;
+                const qty = Math.max(1, Math.min(20, isNaN(qtyRaw) ? 1 : qtyRaw));
+                if (inpTdltQtyCtrl) inpTdltQtyCtrl.value = String(qty);
+                const res = await apiFetch('/api/set_auto_buy_tdlt', {
+                    method: 'POST',
+                    body: { enabled, qty },
+                    timeoutMs: 8000
+                });
+                if (res.redirected) return;
+                if (!res.ok || !res.data || res.data.status !== 'ok') {
+                    showToast(res.error || 'Không lưu được cấu hình tự mua TDLT', 'rose');
+                } else {
+                    showToast(`Đã lưu tự mua TDLT (${enabled === 'on' ? 'Luôn bật' : enabled === 'off' ? 'Tắt' : 'Tự động'}, SL: ${qty})`, 'emerald');
+                    setTimeout(fetchStatus, 500);
+                }
+            }
+            if (selAutoBuyTdltCtrl) selAutoBuyTdltCtrl.addEventListener('change', saveAutoBuyTdltSetting);
+            if (inpTdltQtyCtrl) inpTdltQtyCtrl.addEventListener('change', saveAutoBuyTdltSetting);
+            if (btnBuyTdltNowCtrl) {
+                btnBuyTdltNowCtrl.addEventListener('click', async () => {
+                    const qtyRaw = inpTdltQtyCtrl ? parseInt(inpTdltQtyCtrl.value, 10) : 1;
+                    const qty = Math.max(1, Math.min(20, isNaN(qtyRaw) ? 1 : qtyRaw));
+                    btnBuyTdltNowCtrl.disabled = true;
+                    btnBuyTdltNowCtrl.textContent = 'Đang mua...';
+                    try {
+                        const res = await apiFetch('/api/buy_tdlt', {
+                            method: 'POST',
+                            body: { qty },
+                            timeoutMs: 10000
+                        });
+                        if (res.redirected) return;
+                        if (!res.ok || !res.data || res.data.status !== 'ok') {
+                            showToast(res.error || 'Không bắt đầu được mua TDLT tại Map 5', 'rose');
+                        } else {
+                            showToast(res.data.message || 'Đang bay tới Map 5 (Santa) mua TDLT...', 'amber');
+                        }
+                        setTimeout(fetchStatus, 900);
+                    } finally {
+                        btnBuyTdltNowCtrl.disabled = false;
+                        btnBuyTdltNowCtrl.textContent = 'Mua ngay';
+                    }
+                });
+            }
             if (btnAutoTs) btnAutoTs.addEventListener('click', () => runAutoFarm('ts'));
 
             if (btnStopAllAuto) {

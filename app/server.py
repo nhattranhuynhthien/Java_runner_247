@@ -2481,6 +2481,60 @@ def handle_stop_farm():
             err_msg = "GameBridge đang khởi động. Vui lòng bấm lại sau 2 giây..."
         return jsonify({"error": f"GameBridge chưa sẵn sàng: {err_msg}"}), 503
 
+@app.route('/api/set_auto_buy_tdlt', methods=['POST'])
+def handle_set_auto_buy_tdlt():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    pref_raw = str(data.get("enabled", "auto") or "auto").strip().lower()
+    if pref_raw not in ("auto", "on", "off", "true", "false", "1", "0"):
+        return jsonify({"error": "Chế độ tự mua TDLT không hợp lệ (chỉ hỗ trợ auto, on, off)."}), 400
+    params = [f"enabled={urllib.parse.quote(pref_raw)}"]
+    if "qty" in data and data.get("qty") not in (None, ""):
+        try:
+            qty = int(data.get("qty"))
+        except (ValueError, TypeError):
+            return jsonify({"error": "Số lượng mua TDLT phải là số nguyên từ 1 đến 20."}), 400
+        if qty < 1 or qty > 20:
+            return jsonify({"error": "Số lượng mua TDLT phải từ 1 đến 20."}), 400
+        params.append(f"qty={qty}")
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/set_auto_buy_tdlt?{'&'.join(params)}"
+        res_data = bridge_call(url, timeout=3.0, retries=2)
+        if not isinstance(res_data, dict) or res_data.get("status") != "ok":
+            return jsonify({"error": (res_data.get("error") if isinstance(res_data, dict) else None) or "Không lưu được cài đặt tự mua TDLT."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
+@app.route('/api/buy_tdlt', methods=['POST'])
+def handle_buy_tdlt():
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    data = get_json_dict()
+    params = []
+    if "qty" in data and data.get("qty") not in (None, ""):
+        try:
+            qty = int(data.get("qty"))
+        except (ValueError, TypeError):
+            return jsonify({"error": "Số lượng mua TDLT phải là số nguyên từ 1 đến 20."}), 400
+        if qty < 1 or qty > 20:
+            return jsonify({"error": "Số lượng mua TDLT phải từ 1 đến 20."}), 400
+        params.append(f"qty={qty}")
+    qs = f"?{'&'.join(params)}" if params else ""
+    try:
+        url = f"http://{BRIDGE_HOST}:{BRIDGE_PORT}/api/game/buy_tdlt{qs}"
+        res_data = bridge_call(url, timeout=4.0, retries=2)
+        if not isinstance(res_data, dict):
+            return jsonify({"error": "Không nhận được phản hồi từ GameBridge."}), 502
+        return jsonify(res_data)
+    except BridgeError as e:
+        return jsonify({"error": str(e)}), e.status_code
+    except Exception as e:
+        return jsonify({"error": f"GameBridge chưa sẵn sàng: {e}"}), 503
+
 @app.route('/api/game_status', methods=['GET'])
 def handle_game_status():
     if not check_pin(request):
@@ -2770,22 +2824,31 @@ def boot_autologin_worker():
         if st.get("in_game"):
             dc_since = 0.0
             entered_once = True
-            if want_farm and not farm_armed and not st.get("autofarm_active"):
-                map_str = str(farm_map) if farm_map >= 0 else ""
-                zone_str = str(farm_zone) if farm_zone >= 0 else ""
-                query = (
-                    f"map={urllib.parse.quote(map_str)}"
-                    f"&zone={urllib.parse.quote(zone_str)}"
-                    f"&mode={urllib.parse.quote(farm_mode)}"
-                )
-                try:
-                    res = bridge_call(f"http://127.0.0.1:28888/api/game/auto_farm?{query}", timeout=4.0, retries=2)
-                    if isinstance(res, dict) and res.get("status") == "ok":
-                        farm_armed = True
-                        print(f"[BOOT_AUTOLOGIN] In-game confirmed; started AutoFarm (map={map_str or 'current'}, zone={zone_str or 'any'}, mode={farm_mode}).")
-                except Exception as farm_err:
-                    print(f"[BOOT_AUTOLOGIN] AutoFarm trigger retry note: {farm_err}")
-                    time.sleep(5.0)
+            if want_farm and not farm_armed:
+                cur_af_active = bool(st.get("autofarm_active"))
+                cur_af_map = st.get("autofarm_map")
+                cur_af_zone = st.get("autofarm_zone")
+                map_mismatch = (farm_map >= 0 and cur_af_map != farm_map)
+                zone_mismatch = (farm_zone >= 0 and cur_af_zone != farm_zone)
+                if (not cur_af_active) or map_mismatch or zone_mismatch:
+                    map_str = str(farm_map) if farm_map >= 0 else ""
+                    zone_str = str(farm_zone) if farm_zone >= 0 else ""
+                    query = (
+                        f"map={urllib.parse.quote(map_str)}"
+                        f"&zone={urllib.parse.quote(zone_str)}"
+                        f"&mode={urllib.parse.quote(farm_mode)}"
+                    )
+                    try:
+                        res = bridge_call(f"http://127.0.0.1:28888/api/game/auto_farm?{query}", timeout=4.0, retries=2)
+                        if isinstance(res, dict) and res.get("status") == "ok":
+                            farm_armed = True
+                            print(f"[BOOT_AUTOLOGIN] In-game confirmed; started AutoFarm (map={map_str or 'current'}, zone={zone_str or 'any'}, mode={farm_mode}).")
+                    except Exception as farm_err:
+                        print(f"[BOOT_AUTOLOGIN] AutoFarm trigger retry note: {farm_err}")
+                        time.sleep(5.0)
+                else:
+                    farm_armed = True
+                    print(f"[BOOT_AUTOLOGIN] In-game confirmed; AutoFarm already active at map={cur_af_map}, zone={cur_af_zone}.")
             elif not want_farm and not farm_armed:
                 farm_armed = True
                 print("[BOOT_AUTOLOGIN] In-game confirmed; continuing background disconnect supervision.")
@@ -3898,6 +3961,14 @@ def get_logs():
             "reconnect_attempts": st.get("reconnect_attempts"),
             "disconnected_sec": st.get("disconnected_sec"),
             "manual_account_switch": st.get("manual_account_switch"),
+            "autofarm_active": st.get("autofarm_active"),
+            "autofarm_map": st.get("autofarm_map"),
+            "autofarm_zone": st.get("autofarm_zone"),
+            "autofarm_mode": st.get("autofarm_mode"),
+            "auto_buy_tdlt": st.get("auto_buy_tdlt"),
+            "buying_tdlt": st.get("buying_tdlt"),
+            "tdlt_minutes": st.get("tdlt_minutes"),
+            "last_tdlt_status": st.get("last_tdlt_status"),
             "char_name": st.get("char_name"),
             "server_num": st.get("server_num"),
             "server_name": st.get("server_name"),

@@ -156,13 +156,23 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile int autoFarmZone = -1;
     private static volatile String autoFarmMode = "all";
     private static volatile long lastWatchdogTravelMs = 0L;
+    private static volatile int xmapStallMap = -1;
+    private static volatile long xmapStallSinceMs = 0L;
     private static volatile long buyingTdltSinceMs = 0L;
+    private static volatile boolean buyingTdlt = false;
     private static volatile long lastTdltBuyAttemptMs = 0L;
+    private static volatile long lastTdltBuyFailMs = 0L;
     private static volatile long lastTdltLogMs = 0L;
+    private static volatile Boolean autoBuyTdltPref = null; // null=auto (ON in tdlt, OFF in all/ts), TRUE=force ON, FALSE=force OFF
+    private static volatile int tdltBuyQty = 1;
+    private static volatile String lastTdltStatus = "";
+    private static volatile Thread buyTdltThread = null;
     private static volatile boolean autoCleanBag = true;
     private static volatile boolean cleaningBag = false;
     private static volatile long cleaningBagSinceMs = 0L;
     private static volatile long lastCleanAttemptMs = 0L;
+    private static volatile long lastPeriodicCleanMs = 0L;
+    private static final long AUTO_CLEAN_INTERVAL_MS = 30L * 60L * 1000L; // 30 minutes
     private static volatile long lastDropFailMs = 0L;
     private static volatile long lastSellFailMs = 0L;
     private static volatile int bagCleanedCount = 0;
@@ -427,6 +437,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                           ",\"zone\":" + autoFarmZone +
                           ",\"mode\":\"" + escapeJson(modeVal) + "\"" +
                           ",\"auto_clean\":" + autoCleanBag +
+                          ",\"auto_buy_tdlt_pref\":\"" + escapeJson(getAutoBuyTdltPrefString()) + "\"" +
+                          ",\"tdlt_buy_qty\":" + tdltBuyQty +
                           ",\"server\":" + lastLoginServer +
                           ",\"updated_at\":" + System.currentTimeMillis() + "}";
             byte[] payload = json.getBytes("UTF-8");
@@ -458,29 +470,105 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
     public static synchronized void loadAutoFarmState() {
         BufferedReader br = null;
+        boolean stateFileExisted = false;
         try {
             File f = getStateFile();
-            if (!f.exists()) return;
-            br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            String s = sb.toString();
-            autoFarmActive = s.contains("\"active\":true") || s.contains("\"active\": true");
-            autoFarmMap = extractIntJson(s, "map", -1);
-            autoFarmZone = extractIntJson(s, "zone", -1);
-            String m = extractStrJson(s, "mode", "all");
-            autoFarmMode = (m != null && !m.isEmpty()) ? m : "all";
-            if (s.contains("\"auto_clean\":false") || s.contains("\"auto_clean\": false")) {
-                autoCleanBag = false;
-            } else if (s.contains("\"auto_clean\":true") || s.contains("\"auto_clean\": true")) {
-                autoCleanBag = true;
+            if (f.exists()) {
+                stateFileExisted = true;
+                br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                String s = sb.toString();
+                autoFarmActive = s.contains("\"active\":true") || s.contains("\"active\": true");
+                autoFarmMap = extractIntJson(s, "map", -1);
+                autoFarmZone = extractIntJson(s, "zone", -1);
+                String m = extractStrJson(s, "mode", "all");
+                autoFarmMode = (m != null && !m.isEmpty()) ? m : "all";
+                if (s.contains("\"auto_clean\":false") || s.contains("\"auto_clean\": false")) {
+                    autoCleanBag = false;
+                } else if (s.contains("\"auto_clean\":true") || s.contains("\"auto_clean\": true")) {
+                    autoCleanBag = true;
+                }
+                int savedSv = extractIntJson(s, "server", 0);
+                if (savedSv > 0) {
+                    lastLoginServer = savedSv;
+                }
+                if (s.contains("\"auto_buy_tdlt_pref\"")) {
+                    String prefStr = extractStrJson(s, "auto_buy_tdlt_pref", "auto");
+                    if ("on".equalsIgnoreCase(prefStr) || "true".equalsIgnoreCase(prefStr) || "1".equals(prefStr)) {
+                        autoBuyTdltPref = Boolean.TRUE;
+                    } else if ("off".equalsIgnoreCase(prefStr) || "false".equalsIgnoreCase(prefStr) || "0".equals(prefStr)) {
+                        autoBuyTdltPref = Boolean.FALSE;
+                    } else {
+                        autoBuyTdltPref = null;
+                    }
+                }
+                int savedQty = extractIntJson(s, "tdlt_buy_qty", -1);
+                if (savedQty >= 1) {
+                    tdltBuyQty = Math.max(1, Math.min(20, savedQty));
+                }
             }
-            int savedSv = extractIntJson(s, "server", 0);
-            if (savedSv > 0) {
-                lastLoginServer = savedSv;
+
+            // Seed optional TDLT auto-buy env vars when missing from state file
+            String envAutoBuy = System.getenv("NRO_AUTO_BUY_TDLT");
+            if (!stateFileExisted || (envAutoBuy != null && !envAutoBuy.trim().isEmpty() && autoBuyTdltPref == null)) {
+                if (envAutoBuy != null && !envAutoBuy.trim().isEmpty()) {
+                    String ab = envAutoBuy.trim().toLowerCase(Locale.ROOT);
+                    if ("1".equals(ab) || "true".equals(ab) || "on".equals(ab)) {
+                        autoBuyTdltPref = Boolean.TRUE;
+                    } else if ("0".equals(ab) || "false".equals(ab) || "off".equals(ab)) {
+                        autoBuyTdltPref = Boolean.FALSE;
+                    }
+                }
             }
-            System.out.println("[BRIDGE] Loaded persisted AutoFarm state: active=" + autoFarmActive +
+            String envBuyQty = System.getenv("NRO_TDLT_BUY_QTY");
+            if (!stateFileExisted && envBuyQty != null && !envBuyQty.trim().isEmpty()) {
+                try {
+                    int eq = Integer.parseInt(envBuyQty.trim());
+                    if (eq >= 1) tdltBuyQty = Math.max(1, Math.min(20, eq));
+                } catch (Throwable ignored) {}
+            }
+
+            // Seed missing AutoFarm target from env vars (e.g. ephemeral container redeploy where /data is wiped)
+            // without overriding an explicit "active:false" stop saved in autofarm_state.json.
+            int envMap = -1;
+            String rawEnvMap = System.getenv("NRO_FARM_MAP");
+            if (rawEnvMap != null && !rawEnvMap.trim().isEmpty()) {
+                try { envMap = Integer.parseInt(rawEnvMap.trim()); } catch (Throwable ignored) {}
+            }
+            int envZone = -1;
+            String rawEnvZone = System.getenv("NRO_FARM_ZONE");
+            if (rawEnvZone != null && !rawEnvZone.trim().isEmpty()) {
+                try { envZone = Integer.parseInt(rawEnvZone.trim()); } catch (Throwable ignored) {}
+            }
+            String rawEnvMode = System.getenv("NRO_FARM_MODE");
+            String envMode = (rawEnvMode != null) ? rawEnvMode.trim().toLowerCase(Locale.ROOT) : "";
+            if (!"all".equals(envMode) && !"ts".equals(envMode) && !"tdlt".equals(envMode)) {
+                envMode = "";
+            }
+            String rawEnvAuto = System.getenv("NRO_AUTO_FARM");
+            String envAuto = (rawEnvAuto != null) ? rawEnvAuto.trim() : "";
+            boolean envWantFarm = "1".equals(envAuto) || (envMap >= 0 && !"0".equals(envAuto));
+
+            if (!stateFileExisted) {
+                if (envWantFarm) autoFarmActive = true;
+                if (envMap >= 0) autoFarmMap = envMap;
+                if (envZone >= 0) autoFarmZone = envZone;
+                if (!envMode.isEmpty()) autoFarmMode = envMode;
+                String rawEnvSv = System.getenv("NRO_SERVER");
+                if (rawEnvSv != null && !rawEnvSv.trim().isEmpty()) {
+                    try {
+                        int envSv = Integer.parseInt(rawEnvSv.trim());
+                        if (envSv > 0) lastLoginServer = envSv;
+                    } catch (Throwable ignored) {}
+                }
+            } else if (autoFarmActive) {
+                if (autoFarmMap < 0 && envMap >= 0) autoFarmMap = envMap;
+                if (autoFarmZone < 0 && envZone >= 0) autoFarmZone = envZone;
+            }
+
+            System.out.println("[BRIDGE] Loaded persisted AutoFarm state (file=" + stateFileExisted + "): active=" + autoFarmActive +
                                ", map=" + autoFarmMap + ", zone=" + autoFarmZone + ", mode=" + autoFarmMode +
                                ", auto_clean=" + autoCleanBag + ", server=" + lastLoginServer);
             loadTrashList();
@@ -2037,7 +2125,424 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return new int[]{slot, itemMins};
     }
 
-    // Set or clear in-game TDLT flag (nro.ct.cT), use TDLT item 521 from bag, or trigger auto-buy at Map 5 (Đảo Kame)
+    private static String getAutoBuyTdltPrefString() {
+        if (Boolean.TRUE.equals(autoBuyTdltPref)) return "on";
+        if (Boolean.FALSE.equals(autoBuyTdltPref)) return "off";
+        return "auto";
+    }
+
+    private static boolean isEffectiveAutoBuyTdlt() {
+        if (autoBuyTdltPref != null) return autoBuyTdltPref.booleanValue();
+        return "tdlt".equalsIgnoreCase(autoFarmMode);
+    }
+
+    private static int getActiveTdltMinutes() {
+        try {
+            Class<?> clsP = getGameClass("nro.p");
+            if (clsP != null) {
+                Method mB = getTypedMethod(clsP, "b", true, int.class);
+                if (mB != null) {
+                    Object res = mB.invoke(null);
+                    if (res instanceof Number) return ((Number) res).intValue();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static int getTotalGemsSafe() {
+        try {
+            Object myChar = getMyChar();
+            Class<?> clsCd = getGameClass("nro.cd");
+            if (myChar != null && clsCd != null) {
+                Method mGems = getTypedMethod(clsCd, "F", false, int.class);
+                if (mGems != null) {
+                    Object gObj = mGems.invoke(myChar);
+                    if (gObj instanceof Number) return ((Number) gObj).intValue();
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    private static int getBagFreeSlotsSafe() {
+        try {
+            Object myChar = getMyChar();
+            if (myChar == null) return -1;
+            Field fBag = getTypedFieldByTypeName(myChar.getClass(), "b", "nro.cD[]");
+            Object rawBag = (fBag != null) ? fBag.get(myChar) : null;
+            if (!(rawBag instanceof Object[])) return -1;
+            Object[] bag = (Object[]) rawBag;
+            int used = 0;
+            for (int i = 0; i < bag.length; i++) {
+                if (bag[i] != null) used++;
+            }
+            return Math.max(0, bag.length - used);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
+    // Safely travel to Map 5 (Đảo Kame), open Santa (NPC 39) shop by matching real menu label,
+    // purchase TDLT item 521 (with gem/bag checks & confirmation), activate it, and return to farming map.
+    public static synchronized boolean startBuyTdltWorker(final boolean manual) {
+        if (buyingTdlt || cleaningBag) {
+            lastTdltStatus = "Đang bận mua TDLT hoặc dọn hành trang.";
+            return false;
+        }
+        if (!isMidletLoaded() || getMyChar() == null) {
+            lastTdltStatus = "Chưa vào trong game.";
+            return false;
+        }
+        try {
+            Class<?> clsF = getGameClass("nro.F");
+            if (clsF != null) {
+                Method mDead = getTypedMethod(clsF, "d", true, boolean.class);
+                if (mDead != null && Boolean.TRUE.equals(mDead.invoke(null))) {
+                    lastTdltStatus = "Nhân vật đang chết, tạm hoãn mua TDLT.";
+                    return false;
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        int activeMins = getActiveTdltMinutes();
+        if (!manual && activeMins > 0) {
+            return false;
+        }
+
+        int[] bagTdlt = findTdltItemInBag();
+        if (!manual && bagTdlt[0] >= 0 && bagTdlt[1] > 0) {
+            try {
+                Class<?> clsX = getGameClass("nro.X");
+                Method mUse = (clsX != null) ? getTypedMethod(clsX, "k", true, void.class, int.class) : null;
+                if (mUse != null) {
+                    mUse.invoke(null, Integer.valueOf(bagTdlt[0]));
+                    farmFallbackActive = false;
+                    Class<?> clsCt = getGameClass("nro.ct");
+                    Field fCt = (clsCt != null) ? getTypedField(clsCt, "cT", boolean.class) : null;
+                    if (fCt != null) fCt.setBoolean(null, true);
+                    lastTdltStatus = "Đã kích hoạt TDLT từ hành trang (" + bagTdlt[1] + " phút).";
+                    System.out.println("[BUY_TDLT] Activated existing item 521 from bag slot " + (bagTdlt[0] + 1) + " (" + bagTdlt[1] + " mins).");
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        int bagFree = getBagFreeSlotsSafe();
+        if (bagFree == 0 && bagTdlt[0] < 0) {
+            lastTdltStatus = "Hành trang đã đầy, cần dọn đồ trước khi mua TDLT.";
+            return false;
+        }
+
+        int totalGems = getTotalGemsSafe();
+        if (totalGems <= 0) {
+            lastTdltStatus = "Không đủ ngọc để mua TDLT (ngọc=" + totalGems + ").";
+            return false;
+        }
+
+        long now = System.currentTimeMillis();
+        if (!manual) {
+            if (lastTdltBuyAttemptMs > 0L && (now - lastTdltBuyAttemptMs < 60000L)) {
+                return false;
+            }
+            if (lastTdltBuyFailMs > 0L && (now - lastTdltBuyFailMs < 300000L)) {
+                return false;
+            }
+        }
+
+        final int qtySnapshot = Math.max(1, Math.min(20, tdltBuyQty));
+        buyingTdlt = true;
+        buyingTdltSinceMs = now;
+        lastTdltBuyAttemptMs = now;
+        lastTdltStatus = "Đang bay tới Map 5 (Đảo Kame) để mua TDLT...";
+
+        Thread t = new Thread(new Runnable() {
+            public void run() {
+                int returnMap = -1;
+                int returnZone = -1;
+                try {
+                    Class<?> clsAv = getGameClass("nro.av");
+                    Class<?> clsAm = getGameClass("nro.am");
+                    Class<?> clsCt = getGameClass("nro.ct");
+                    Class<?> clsP = getGameClass("nro.p");
+                    Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
+                    Field fJ = (clsAv != null) ? getTypedField(clsAv, "j", int.class) : null;
+                    int origMap = (fH != null) ? fH.getInt(null) : -1;
+                    int origZone = (fJ != null) ? fJ.getInt(null) : -1;
+                    returnMap = (autoFarmMap >= 0) ? autoFarmMap : origMap;
+                    returnZone = (autoFarmZone >= 0) ? autoFarmZone : origZone;
+
+                    // Disable mod's own unconfirmed Map 5 auto-buy flag so it never races with this worker
+                    if (clsP != null) {
+                        Field fB = getTypedField(clsP, "B", boolean.class);
+                        if (fB != null) fB.setBoolean(null, false);
+                    }
+
+                    // Step 1: Travel to Map 5 (Đảo Kame) if not already there
+                    int curMap = origMap;
+                    if (curMap != 5) {
+                        System.out.println("[BUY_TDLT] Traveling from map " + curMap + " -> Map 5 (Đảo Kame)...");
+                        boolean started = travelToMap(5);
+                        if (!started) {
+                            lastTdltBuyFailMs = System.currentTimeMillis();
+                            lastTdltStatus = "Chưa kích hoạt được Xmap tới Map 5.";
+                            return;
+                        }
+                        long deadline = System.currentTimeMillis() + 35000L;
+                        boolean retried = false;
+                        while (running && System.currentTimeMillis() < deadline) {
+                            Thread.sleep(600);
+                            checkAndUnstickXmap();
+                            curMap = (fH != null) ? fH.getInt(null) : -1;
+                            if (curMap == 5) break;
+                            Class<?> cls_f = getGameClass("nro.f");
+                            Field fE = (cls_f != null) ? getTypedField(cls_f, "e", boolean.class) : null;
+                            if (!retried && fE != null && !fE.getBoolean(null)) {
+                                retried = true;
+                                travelToMap(5);
+                            }
+                        }
+                        if (curMap != 5) {
+                            lastTdltBuyFailMs = System.currentTimeMillis();
+                            lastTdltStatus = "Chưa tới được Map 5 sau 35s (đang ở map " + curMap + "), sẽ thử lại sau 5 phút.";
+                            System.out.println("[BUY_TDLT] Failed to reach Map 5 (curMap=" + curMap + ").");
+                            return;
+                        }
+                    }
+
+                    Thread.sleep(700);
+                    try { maybeAutoDismissUpdateDialog(); } catch (Throwable ignored) {}
+
+                    // Step 2: Locate Santa NPC (templateId=39 or name contains "santa") and teleport next to him
+                    int santaNpcId = -1;
+                    int santaX = -1;
+                    int npcCount = 0;
+                    Object myChar = getMyChar();
+                    if (clsCt != null && myChar != null) {
+                        try {
+                            Field fNpcs = getTypedFieldByTypeName(clsCt, "aa", "nro.cS");
+                            Object rawNpcs = (fNpcs != null) ? fNpcs.get(null) : null;
+                            if (rawNpcs instanceof Vector) {
+                                Vector npcs = (Vector) rawNpcs;
+                                npcCount = npcs.size();
+                                for (int i = 0; i < npcs.size(); i++) {
+                                    Object npc = npcs.elementAt(i);
+                                    if (npc == null) continue;
+                                    Field fTpl = getTypedFieldByTypeName(npc.getClass(), "a", "nro.cW");
+                                    Object tpl = (fTpl != null) ? fTpl.get(npc) : null;
+                                    if (tpl == null) continue;
+                                    Field fTid = getTypedField(tpl.getClass(), "bA", int.class);
+                                    int tid = (fTid != null) ? fTid.getInt(tpl) : -1;
+                                    Field fName = getTypedField(tpl.getClass(), "g", String.class);
+                                    if (fName == null) fName = getTypedField(tpl.getClass(), "b", String.class);
+                                    String nm = (fName != null && fName.get(tpl) != null) ? String.valueOf(fName.get(tpl)) : "";
+                                    if (tid == 39 || nm.toLowerCase(Locale.ROOT).contains("santa")) {
+                                        santaNpcId = tid;
+                                        Field fNx = getTypedField(npc.getClass(), "gv", int.class);
+                                        if (fNx != null) santaX = fNx.getInt(npc);
+                                        break;
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                    if (santaNpcId < 0) santaNpcId = 39;
+
+                    if (santaX > 0 && myChar != null) {
+                        try {
+                            Field fCy = getTypedField(myChar.getClass(), "gA", int.class);
+                            int cy = (fCy != null) ? fCy.getInt(myChar) : 0;
+                            Class<?> clsF = getGameClass("nro.F");
+                            Method mTp = (clsF != null) ? getTypedMethod(clsF, "a", true, void.class, int.class, int.class) : null;
+                            if (mTp != null) {
+                                mTp.invoke(null, Integer.valueOf(santaX), Integer.valueOf(cy));
+                                Thread.sleep(450);
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+
+                    // Step 3: Open Santa menu (cmd 33), detect exact "Cửa hàng" menu index, confirm (cmd 32)
+                    Method mAmInst = (clsAm != null) ? getTypedMethodByReturnName(clsAm, "a", true, "nro.am") : null;
+                    Object amInst = (mAmInst != null) ? mAmInst.invoke(null) : null;
+                    if (amInst == null) {
+                        lastTdltBuyFailMs = System.currentTimeMillis();
+                        lastTdltStatus = "Không tìm thấy nro.am để giao dịch với Santa.";
+                        return;
+                    }
+
+                    int shopMenuIdx = 0;
+                    String menuDiag = "";
+                    try {
+                        Method mOpenNpc = getTypedMethod(clsAm, "Q", false, void.class, int.class);
+                        if (mOpenNpc != null) {
+                            mOpenNpc.invoke(amInst, Integer.valueOf(santaNpcId));
+                            Thread.sleep(900);
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        Class<?> clsCr = getGameClass("nro.cr");
+                        Field fMenu = (clsCr != null) ? getTypedFieldByTypeName(clsCr, "a", "nro.cL") : null;
+                        Object menuObj = (fMenu != null) ? fMenu.get(null) : null;
+                        if (menuObj != null) {
+                            Field fVec = getTypedFieldByTypeName(menuObj.getClass(), "t", "nro.cS");
+                            Object rawVec = (fVec != null) ? fVec.get(menuObj) : null;
+                            if (rawVec instanceof Vector) {
+                                Vector mv = (Vector) rawVec;
+                                StringBuilder msb = new StringBuilder();
+                                int foundIdx = -1;
+                                for (int mi = 0; mi < mv.size(); mi++) {
+                                    Object cmdObj = mv.elementAt(mi);
+                                    if (cmdObj == null) continue;
+                                    String lbl = "";
+                                    Field fLbl = getTypedField(cmdObj.getClass(), "a", String.class);
+                                    if (fLbl != null && fLbl.get(cmdObj) != null) {
+                                        lbl = String.valueOf(fLbl.get(cmdObj));
+                                    } else {
+                                        Field fLbl2 = getTypedField(cmdObj.getClass(), "J", String.class);
+                                        if (fLbl2 != null && fLbl2.get(cmdObj) != null) lbl = String.valueOf(fLbl2.get(cmdObj));
+                                    }
+                                    if (msb.length() > 0) msb.append("|");
+                                    msb.append(mi).append(":").append(lbl.replace('\n', ' ').trim());
+                                    String lowLbl = lbl.toLowerCase(Locale.ROOT);
+                                    if (foundIdx < 0 && (lowLbl.contains("cửa hàng") || lowLbl.contains("cua hang") || lowLbl.contains("mua bán") || lowLbl.contains("shop"))) {
+                                        foundIdx = mi;
+                                    }
+                                }
+                                menuDiag = msb.toString();
+                                if (foundIdx >= 0) shopMenuIdx = foundIdx;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                    try {
+                        Method mConfirmMenu = getTypedMethod(clsAm, "a", false, void.class, short.class, byte.class);
+                        if (mConfirmMenu != null) {
+                            mConfirmMenu.invoke(amInst, Short.valueOf((short) santaNpcId), Byte.valueOf((byte) shopMenuIdx));
+                            Thread.sleep(1000);
+                        }
+                    } catch (Throwable ignored) {}
+
+                    // Step 4: Purchase item 521 (buyItem(byte type=1, int id=521, int qty=0)) and confirm result
+                    int beforeGems = getTotalGemsSafe();
+                    int[] beforeTdlt = findTdltItemInBag();
+                    int beforeMins = Math.max(0, beforeTdlt[1]);
+                    int beforeBuff = Math.max(0, getActiveTdltMinutes());
+                    if (beforeGems <= 0) {
+                        lastTdltBuyFailMs = System.currentTimeMillis();
+                        lastTdltStatus = "Hết ngọc khi tới Santa (ngọc=" + beforeGems + ").";
+                        return;
+                    }
+                    int buyCount = Math.max(1, Math.min(qtySnapshot, beforeGems));
+                    Method mBuy = getTypedMethod(clsAm, "a", false, void.class, byte.class, int.class, int.class);
+                    if (mBuy == null) {
+                        lastTdltBuyFailMs = System.currentTimeMillis();
+                        lastTdltStatus = "Không tìm thấy hàm mua đồ Santa (nro.am.a(byte,int,int)).";
+                        return;
+                    }
+                    for (int bi = 0; bi < buyCount && running; bi++) {
+                        mBuy.invoke(amInst, Byte.valueOf((byte) 1), Integer.valueOf(521), Integer.valueOf(0));
+                        Thread.sleep(450);
+                    }
+
+                    boolean confirmed = false;
+                    int[] afterTdlt = beforeTdlt;
+                    int afterGems = beforeGems;
+                    int afterBuff = beforeBuff;
+                    long waitEnd = System.currentTimeMillis() + 3000L;
+                    while (running && System.currentTimeMillis() < waitEnd) {
+                        Thread.sleep(300);
+                        afterTdlt = findTdltItemInBag();
+                        afterGems = getTotalGemsSafe();
+                        afterBuff = Math.max(0, getActiveTdltMinutes());
+                        if (afterTdlt[1] > beforeMins || afterGems < beforeGems || afterBuff > beforeBuff) {
+                            confirmed = true;
+                            break;
+                        }
+                    }
+
+                    // Close Santa menu cleanly
+                    try {
+                        Class<?> clsCL = getGameClass("nro.cL");
+                        Method mHx = (clsCL != null) ? getTypedMethod(clsCL, "hX", true, void.class) : null;
+                        if (mHx != null) mHx.invoke(null);
+                    } catch (Throwable ignored) {}
+                    try { dismissDialog(); } catch (Throwable ignored) {}
+
+                    if (confirmed) {
+                        lastTdltBuyFailMs = 0L;
+                        farmFallbackActive = false;
+                        // Activate bought item 521 right away if no TDLT buff is currently active
+                        if (afterTdlt[0] >= 0 && afterTdlt[1] > 0 && afterBuff <= 0) {
+                            try {
+                                Class<?> clsX = getGameClass("nro.X");
+                                Method mUse = (clsX != null) ? getTypedMethod(clsX, "k", true, void.class, int.class) : null;
+                                if (mUse != null) {
+                                    mUse.invoke(null, Integer.valueOf(afterTdlt[0]));
+                                    Thread.sleep(350);
+                                    afterBuff = Math.max(0, getActiveTdltMinutes());
+                                }
+                            } catch (Throwable ignored) {}
+                        }
+                        if (clsCt != null && afterBuff > 0 && ("tdlt".equalsIgnoreCase(autoFarmMode) || Boolean.TRUE.equals(autoBuyTdltPref))) {
+                            Field fCt = getTypedField(clsCt, "cT", boolean.class);
+                            if (fCt != null) fCt.setBoolean(null, true);
+                        }
+                        lastTdltStatus = "Đã mua TDLT tại Santa (yêu cầu " + buyCount + ", ngọc " + beforeGems + " -> " + afterGems +
+                                         ", buff=" + afterBuff + "p, túi=" + Math.max(0, afterTdlt[1]) + "p).";
+                        System.out.println("[BUY_TDLT] " + lastTdltStatus);
+                    } else {
+                        lastTdltBuyFailMs = System.currentTimeMillis();
+                        lastTdltStatus = "Chưa mua được TDLT tại Santa (thử lại sau 5 phút). [npc=" + santaNpcId + "/" + npcCount +
+                                         ",menu=" + shopMenuIdx + ":" + menuDiag + ",gems=" + beforeGems + "->" + afterGems + "]";
+                        System.out.println("[BUY_TDLT] " + lastTdltStatus);
+                    }
+                } catch (Throwable ex) {
+                    lastTdltBuyFailMs = System.currentTimeMillis();
+                    lastTdltStatus = "Lỗi mua TDLT: " + ex.getMessage();
+                    System.out.println("[BUY_TDLT] error: " + ex);
+                } finally {
+                    // Step 5: Always return to the configured farming map & zone
+                    try {
+                        Class<?> clsAv = getGameClass("nro.av");
+                        Field fH = (clsAv != null) ? getTypedField(clsAv, "h", int.class) : null;
+                        int nowMap = (fH != null) ? fH.getInt(null) : -1;
+                        if (returnMap >= 0 && nowMap != returnMap && running) {
+                            System.out.println("[BUY_TDLT] Returning from map " + nowMap + " -> map " + returnMap + "...");
+                            if (travelToMap(returnMap)) {
+                                long retDeadline = System.currentTimeMillis() + 35000L;
+                                while (running && System.currentTimeMillis() < retDeadline) {
+                                    Thread.sleep(600);
+                                    checkAndUnstickXmap();
+                                    int nm = (fH != null) ? fH.getInt(null) : -1;
+                                    if (nm == returnMap) break;
+                                }
+                            }
+                        }
+                        if (autoFarmActive) {
+                            if (returnZone >= 0) {
+                                Class<?> clsAv2 = getGameClass("nro.av");
+                                Field fJ2 = (clsAv2 != null) ? getTypedField(clsAv2, "j", int.class) : null;
+                                int nz = (fJ2 != null) ? fJ2.getInt(null) : -1;
+                                if (nz != returnZone) {
+                                    executeModAction("k" + returnZone);
+                                    Thread.sleep(600);
+                                }
+                            }
+                            applyFarmModeFlags(autoFarmMode);
+                        }
+                    } catch (Throwable ignored) {}
+                    buyingTdlt = false;
+                    buyingTdltSinceMs = 0L;
+                    lastWatchdogTravelMs = 0L;
+                }
+            }
+        }, "NRO-BuyTdlt-Worker");
+        t.setDaemon(true);
+        buyTdltThread = t;
+        t.start();
+        return true;
+    }
+
+    // Set or clear in-game TDLT flag (nro.ct.cT), use TDLT item 521 from bag, or trigger safe auto-buy at Map 5 (Đảo Kame)
     private static void syncInGameTdltState(boolean enable) {
         try {
             Class<?> clsCt = getGameClass("nro.ct");
@@ -2162,38 +2667,13 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 } catch (Throwable ignored) {}
             }
 
-            int currentMapId = -1;
-            Class<?> clsAv = getGameClass("nro.av");
-            if (clsAv != null) {
-                try {
-                    Field fH = getTypedField(clsAv, "h", int.class);
-                    if (fH != null) currentMapId = fH.getInt(null);
-                } catch (Throwable ignored) {}
+            // If auto-buy TDLT is enabled, delegate Map 5 Santa purchase to our safe BuyTdlt-Worker
+            // (with real menu detection, confirmation, and return to farming map).
+            if (isEffectiveAutoBuyTdlt() && startBuyTdltWorker(false)) {
+                return;
             }
 
             long now = System.currentTimeMillis();
-            if (currentMapId == 5 && totalGems > 0 && clsP != null && (now - lastTdltBuyAttemptMs > 60000L)) {
-                lastTdltBuyAttemptMs = now;
-                try {
-                    Method mAb = getTypedMethod(clsP, "ab", true, void.class);
-                    if (mAb != null) {
-                        mAb.invoke(null);
-                        System.out.println("[BRIDGE] Invoked nro.p.ab() at Map 5 to buy TDLT from Santa!");
-                    }
-                } catch (Throwable ignored) {}
-            }
-
-            // Keep Tàn Sát (nro.j.n) + Auto-Pick (nro.i.l) ON for uninterrupted pure farming (up chay)
-            Class<?> clsJ = getGameClass("nro.j");
-            if (clsJ != null) {
-                Field fN = getTypedField(clsJ, "n", boolean.class);
-                if (fN != null) fN.setBoolean(null, true);
-            }
-            Class<?> clsI = getGameClass("nro.i");
-            if (clsI != null) {
-                Field fL = getTypedField(clsI, "l", boolean.class);
-                if (fL != null) fL.setBoolean(null, true);
-            }
             if (now - lastTdltLogMs >= 60000L) {
                 lastTdltLogMs = now;
                 System.out.println("[BRIDGE] Out of TDLT (slot=" + slot + ", mins=" + itemMins + "); running pure farm (up chay: ts=true, anhat=true, cT=false).");
@@ -4041,6 +4521,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         cleaningBag = true;
         cleaningBagSinceMs = System.currentTimeMillis();
         lastCleanAttemptMs = cleaningBagSinceMs;
+        lastPeriodicCleanMs = cleaningBagSinceMs;
         lastCleanStatus = "Đang dọn: " + initialDrop.size() + " vứt tại map, " + initialSell.size() + " bán tại làng...";
 
         Thread t = new Thread(new Runnable() {
@@ -4728,9 +5209,21 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             setModFlag("ts", farmFallbackActive);
         } else {
             // Both "all" (Smart Auto 24/7) and "ts" (up chay / Tàn Sát) strictly follow nro.j.a Auto Skills
-            farmFallbackActive = false;
-            setModFlag("tdlt", false);
-            setModFlag("ts", true);
+            // unless user explicitly forced auto-buy TDLT ON and currently has active TDLT buff minutes.
+            if (Boolean.TRUE.equals(autoBuyTdltPref) && getActiveTdltMinutes() > 0) {
+                farmFallbackActive = false;
+                setModFlag("tdlt", false);
+                setModFlag("ts", false);
+                try {
+                    Class<?> clsCt = getGameClass("nro.ct");
+                    Field fCt = (clsCt != null) ? getTypedField(clsCt, "cT", boolean.class) : null;
+                    if (fCt != null) fCt.setBoolean(null, true);
+                } catch (Throwable ignored) {}
+            } else {
+                farmFallbackActive = false;
+                setModFlag("tdlt", false);
+                setModFlag("ts", true);
+            }
         }
     }
 
@@ -4974,6 +5467,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     lastReconnectAttemptMs = 0L;
                     lastReconnectFailMs = 0L;
                     reconnectAttempts = 0;
+                    // Return to farming map immediately after reconnect instead of waiting for stale travel cooldown
+                    lastWatchdogTravelMs = 0L;
+                    xmapStallMap = -1;
+                    xmapStallSinceMs = 0L;
                 }
 
                 if (!autoFarmActive) continue;
@@ -5015,54 +5512,111 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 long curMpMax = (st.get("mp_max") instanceof Number) ? ((Number) st.get("mp_max")).longValue() : 0L;
                 maybeEatPeaIfNeeded(curHp, curHpMax, curMp, curMpMax);
 
-                // Auto-clean trash items when bag has <= 3 free slots so SKH can always be picked up.
+                // Auto-clean trash items every 30 minutes OR when bag has <= 1 free slot left (keeps SKH pickup room).
                 // Drop ("vứt tại map") and sell ("bán tại làng") track separate failure backoffs so a failed sell never blocks drop.
-                if (autoCleanBag && curBagFree >= 0 && curBagFree <= 3) {
+                if (autoCleanBag && !buyingTdlt && curBagFree >= 0) {
                     long nowClean = System.currentTimeMillis();
-                    if (nowClean - lastCleanAttemptMs >= 45000L) {
+                    if (lastPeriodicCleanMs == 0L) {
+                        lastPeriodicCleanMs = nowClean;
+                    }
+                    boolean bagNearlyFull = (curBagFree <= 1);
+                    boolean periodicDue = (nowClean - lastPeriodicCleanMs >= AUTO_CLEAN_INTERVAL_MS);
+                    if ((bagNearlyFull || periodicDue) && (nowClean - lastCleanAttemptMs >= 45000L)) {
                         boolean dropBackoff = (lastDropFailMs > 0L) && (nowClean - lastDropFailMs < 60000L);
                         boolean sellBackoff = (lastSellFailMs > 0L) && (nowClean - lastSellFailMs < 300000L);
                         List<Integer> dropReady = dropBackoff ? Collections.<Integer>emptyList() : findTrashSlotsByAction("drop");
                         List<Integer> sellReady = sellBackoff ? Collections.<Integer>emptyList() : findTrashSlotsByAction("sell");
                         if (!dropReady.isEmpty() || !sellReady.isEmpty()) {
-                            System.out.println("[WATCHDOG] Bag almost full (free=" + curBagFree + "); auto-cleaning drop=" + dropReady.size() + " sell=" + sellReady.size() + "...");
+                            String reason = bagNearlyFull ? ("free=" + curBagFree) : "periodic=30m";
+                            System.out.println("[WATCHDOG] Auto-cleaning bag (" + reason + "): drop=" + dropReady.size() + " sell=" + sellReady.size() + "...");
+                            lastPeriodicCleanMs = nowClean;
                             startCleanBagWorker(false);
                             continue;
+                        } else if (periodicDue && !bagNearlyFull && !dropBackoff && !sellBackoff) {
+                            // No trash to clean this cycle; schedule next periodic check 30 minutes later.
+                            lastPeriodicCleanMs = nowClean;
                         }
                     }
                 }
 
-                // If currently flying to Map 5 (Đảo Kame) to auto-buy TDLT from Santa, bound wait to 20s max
+                // Respect active BuyTdlt-Worker trip to Map 5 (Santa) so watchdog never pulls the character away mid-purchase
+                if (buyingTdlt) {
+                    if (System.currentTimeMillis() - buyingTdltSinceMs < 85000L) {
+                        checkAndUnstickXmap();
+                        continue;
+                    }
+                    buyingTdlt = false;
+                    buyingTdltSinceMs = 0L;
+                    System.out.println("[WATCHDOG] BuyTdlt-Worker exceeded 85s safety timeout; resuming watchdog.");
+                }
+
+                // If currently flying to Map 5 (Đảo Kame) to auto-buy TDLT from Santa via mod nro.p.B, bound wait to 20s max
                 Class<?> clsP = getGameClass("nro.p");
                 if (clsP != null) {
                     Field fBuyingTdlt = getTypedField(clsP, "B", boolean.class);
                     if (fBuyingTdlt != null && fBuyingTdlt.getBoolean(null)) {
-                        checkAndUnstickXmap();
-                        if (buyingTdltSinceMs == 0L) buyingTdltSinceMs = System.currentTimeMillis();
-                        if (System.currentTimeMillis() - buyingTdltSinceMs < 20000L) {
-                            continue;
-                        } else {
-                            // Safety timeout after 20s so character never gets stuck trying to reach Map 5
+                        if (isEffectiveAutoBuyTdlt()) {
+                            // Prefer our confirmed BuyTdlt-Worker over mod's unconfirmed nro.p.ad()
                             fBuyingTdlt.setBoolean(null, false);
-                            Field fZ = getTypedField(clsP, "z", boolean.class);
-                            if (fZ != null) fZ.setBoolean(null, false);
                             buyingTdltSinceMs = 0L;
-                            stopXmap();
-                            System.out.println("[WATCHDOG] Auto-buy TDLT at Map 5 timed out after 20s; resuming farm with Tàn Sát.");
+                        } else {
+                            checkAndUnstickXmap();
+                            if (buyingTdltSinceMs == 0L) buyingTdltSinceMs = System.currentTimeMillis();
+                            if (System.currentTimeMillis() - buyingTdltSinceMs < 20000L) {
+                                continue;
+                            } else {
+                                // Safety timeout after 20s so character never gets stuck trying to reach Map 5
+                                fBuyingTdlt.setBoolean(null, false);
+                                Field fZ = getTypedField(clsP, "z", boolean.class);
+                                if (fZ != null) fZ.setBoolean(null, false);
+                                buyingTdltSinceMs = 0L;
+                                stopXmap();
+                                System.out.println("[WATCHDOG] Auto-buy TDLT at Map 5 timed out after 20s; resuming farm with Tàn Sát.");
+                            }
                         }
-                    } else {
+                    } else if (!buyingTdlt) {
                         buyingTdltSinceMs = 0L;
                     }
                 }
 
-                Boolean xmapRun = (Boolean) st.get("xmap_running");
-                if (Boolean.TRUE.equals(xmapRun)) {
-                    checkAndUnstickXmap();
-                    continue;
+                // Auto-buy TDLT at Map 5 (Santa) when enabled and both buff & bag item 521 are empty
+                if (isEffectiveAutoBuyTdlt() && !buyingTdlt && !cleaningBag && getActiveTdltMinutes() <= 0) {
+                    int[] bTdlt = findTdltItemInBag();
+                    if (bTdlt[0] < 0 || bTdlt[1] <= 0) {
+                        if (startBuyTdltWorker(false)) {
+                            continue;
+                        }
+                    }
                 }
 
                 Integer curMap = (Integer) st.get("map_id");
                 Integer curZone = (Integer) st.get("zone");
+
+                Boolean xmapRun = (Boolean) st.get("xmap_running");
+                if (Boolean.TRUE.equals(xmapRun)) {
+                    checkAndUnstickXmap();
+                    // Detect Xmap stalled on the same map for >25s after reconnect/lag and restart route cleanly
+                    if (autoFarmMap >= 0 && curMap != null && curMap.intValue() != autoFarmMap) {
+                        long nowX = System.currentTimeMillis();
+                        if (xmapStallMap != curMap.intValue()) {
+                            xmapStallMap = curMap.intValue();
+                            xmapStallSinceMs = nowX;
+                        } else if (nowX - xmapStallSinceMs > 25000L) {
+                            System.out.println("[WATCHDOG] Xmap stalled at map " + curMap + " for >25s (target=" + autoFarmMap + "); resetting Xmap to retry.");
+                            stopXmap();
+                            xmapStallMap = -1;
+                            xmapStallSinceMs = 0L;
+                            lastWatchdogTravelMs = 0L;
+                        }
+                    } else {
+                        xmapStallMap = -1;
+                        xmapStallSinceMs = 0L;
+                    }
+                    continue;
+                } else {
+                    xmapStallMap = -1;
+                    xmapStallSinceMs = 0L;
+                }
 
                 // Check if character is dead (let Goback handle healing & returning)
                 Class<?> clsF = getGameClass("nro.F");
@@ -5072,13 +5626,18 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     if (Boolean.TRUE.equals(isDead)) continue;
                 }
 
-                // 1. If target map is configured and we are not there, trigger Xmap travel (with 20s cooldown)
+                // 1. If target map is configured and we are not there, trigger Xmap travel (with 20s cooldown on success)
                 if (autoFarmMap >= 0 && (curMap == null || curMap.intValue() != autoFarmMap)) {
                     long now = System.currentTimeMillis();
                     if (now - lastWatchdogTravelMs > 20000L) {
-                        lastWatchdogTravelMs = now;
                         System.out.println("[WATCHDOG] Character at map " + curMap + " (target=" + autoFarmMap + "). Triggering Xmap...");
-                        travelToMap(autoFarmMap);
+                        if (travelToMap(autoFarmMap)) {
+                            lastWatchdogTravelMs = now;
+                            xmapStallMap = (curMap != null) ? curMap.intValue() : -1;
+                            xmapStallSinceMs = now;
+                        } else {
+                            System.out.println("[WATCHDOG] travelToMap(" + autoFarmMap + ") did not start yet; will retry next tick.");
+                        }
                     }
                     continue;
                 }
@@ -5517,6 +6076,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         status.put("auto_pick_stuck", (fIm != null) && fIm.getBoolean(null));
                     } catch (Throwable ignored) {}
                     status.put("farm_fallback_active", farmFallbackActive);
+                    status.put("auto_buy_tdlt", isEffectiveAutoBuyTdlt());
+                    status.put("auto_buy_tdlt_pref", getAutoBuyTdltPrefString());
+                    status.put("tdlt_buy_qty", tdltBuyQty);
+                    status.put("buying_tdlt", buyingTdlt);
+                    status.put("tdlt_minutes", Math.max(0, getActiveTdltMinutes()));
+                    status.put("last_tdlt_status", lastTdltStatus != null ? lastTdltStatus : "");
                     status.put("auto_clean_bag", autoCleanBag);
                     status.put("cleaning_bag", cleaningBag);
                     status.put("bag_cleaned_count", bagCleanedCount);
@@ -6044,9 +6609,9 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                                     autoFarmMap = mapId;
                                     saveAutoFarmState();
                                 }
-                                lastWatchdogTravelMs = System.currentTimeMillis();
                                 boolean ok = travelToMap(mapId);
                                 if (ok) {
+                                    lastWatchdogTravelMs = System.currentTimeMillis();
                                     jsonResp = "{\"status\": \"ok\", \"map\": " + mapId + "}";
                                 } else {
                                     String errMsg = (lastXmapError != null && !lastXmapError.isEmpty()) ? lastXmapError : "Could not trigger Xmap";
@@ -6198,6 +6763,54 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         saveAutoFarmState();
                         setModFlag("locdo", !enabled && autoFarmActive);
                         jsonResp = "{\"status\": \"ok\", \"auto_clean_bag\": " + autoCleanBag + "}";
+                    } else if (path.equals("/api/game/set_auto_buy_tdlt")) {
+                        String prefStr = params.get("enabled");
+                        if (prefStr != null && !prefStr.trim().isEmpty()) {
+                            String ps = prefStr.trim().toLowerCase(Locale.ROOT);
+                            if ("on".equals(ps) || "true".equals(ps) || "1".equals(ps)) {
+                                autoBuyTdltPref = Boolean.TRUE;
+                                lastTdltBuyFailMs = 0L;
+                            } else if ("off".equals(ps) || "false".equals(ps) || "0".equals(ps)) {
+                                autoBuyTdltPref = Boolean.FALSE;
+                            } else {
+                                autoBuyTdltPref = null;
+                                lastTdltBuyFailMs = 0L;
+                            }
+                        }
+                        String qtyStr = params.get("qty");
+                        if (qtyStr != null && !qtyStr.trim().isEmpty()) {
+                            try {
+                                int q = Integer.parseInt(qtyStr.trim());
+                                tdltBuyQty = Math.max(1, Math.min(20, q));
+                            } catch (NumberFormatException nfe) {
+                                statusCode = 400;
+                                jsonResp = "{\"status\": \"error\", \"error\": \"Invalid qty parameter\"}";
+                                writeJsonResponse(out, statusCode, jsonResp, keepAlive);
+                                responseSent = true;
+                                if (!keepAlive) break;
+                                continue;
+                            }
+                        }
+                        saveAutoFarmState();
+                        jsonResp = "{\"status\": \"ok\", \"auto_buy_tdlt\": " + isEffectiveAutoBuyTdlt() +
+                                   ", \"auto_buy_tdlt_pref\": \"" + escapeJson(getAutoBuyTdltPrefString()) +
+                                   "\", \"tdlt_buy_qty\": " + tdltBuyQty + "}";
+                    } else if (path.equals("/api/game/buy_tdlt")) {
+                        String qtyStr = params.get("qty");
+                        if (qtyStr != null && !qtyStr.trim().isEmpty()) {
+                            try {
+                                int q = Integer.parseInt(qtyStr.trim());
+                                tdltBuyQty = Math.max(1, Math.min(20, q));
+                                saveAutoFarmState();
+                            } catch (NumberFormatException ignored) {}
+                        }
+                        boolean started = startBuyTdltWorker(true);
+                        if (started) {
+                            jsonResp = "{\"status\": \"ok\", \"buying\": true, \"message\": \"" + escapeJson(lastTdltStatus) + "\"}";
+                        } else {
+                            statusCode = 400;
+                            jsonResp = "{\"status\": \"error\", \"buying\": false, \"error\": \"" + escapeJson(lastTdltStatus) + "\"}";
+                        }
                     } else if (path.equals("/api/game/trash_set")) {
                         String idStr = params.get("id");
                         String nameStr = params.get("name");
@@ -6282,14 +6895,15 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                             Map<String, Object> curStat = getStatus();
                             final Integer initialCurMap = (Integer) curStat.get("map_id");
 
-                            // If user didn't pick a map and character is sitting in a safe town (no monsters),
-                            // auto-select the first mob training map for this planet:
+                            // If user didn't pick a map, lock onto the current hunting map (or first mob map if in a safe town/house)
+                            // so reconnecting after maintenance/death always returns to the farming map instead of staying at -1.
                             int targetMapCandidate = parsedMap;
-                            if (targetMapCandidate < 0 && initialCurMap != null) {
+                            if (targetMapCandidate < 0 && initialCurMap != null && initialCurMap.intValue() >= 0) {
                                 int curM = initialCurMap.intValue();
-                                if (curM == 0) targetMapCandidate = 1;        // Trái Đất: Làng Aru -> Đồi hoa cúc
-                                else if (curM == 7) targetMapCandidate = 8;   // Namếc: Làng Mori -> Đồi nấm tím
-                                else if (curM == 14) targetMapCandidate = 15; // Xayda: Làng Kakarot -> Đồi hoang
+                                if (curM == 0 || curM == 21) targetMapCandidate = 1;       // Trái Đất: Làng Aru / Nhà Gôhan -> Đồi hoa cúc
+                                else if (curM == 7 || curM == 22) targetMapCandidate = 8;  // Namếc: Làng Mori / Nhà Moori -> Đồi nấm tím
+                                else if (curM == 14 || curM == 23) targetMapCandidate = 15;// Xayda: Làng Kakarot / Nhà Broly -> Đồi hoang
+                                else targetMapCandidate = curM;
                             }
                             final int effectiveTargetMap = targetMapCandidate;
                             if (effectiveTargetMap >= 0) {
@@ -6305,8 +6919,11 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                             if (needMapTravel) {
                                 // Pause conflicting auto loops and start Xmap immediately on this request
-                                lastWatchdogTravelMs = System.currentTimeMillis();
-                                travelToMap(effectiveTargetMap);
+                                if (travelToMap(effectiveTargetMap)) {
+                                    lastWatchdogTravelMs = System.currentTimeMillis();
+                                } else {
+                                    lastWatchdogTravelMs = 0L;
+                                }
                             } else {
                                 // Already at target map (or keeping current map): apply flags immediately
                                 applyFarmModeFlags(mode);
@@ -6487,21 +7104,24 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         retryCount = 0;
                     }
 
-                    // If Xmap stopped before reaching effectiveTargetMap, retry up to 2 times
+                    // If Xmap stopped before reaching effectiveTargetMap, retry up to 2 times without overwriting autoFarmMap
                     if (!Boolean.TRUE.equals(xmapRun)) {
                         if (retryCount < 2) {
                             retryCount++;
                             System.out.println("[BRIDGE] AutoFarm: Xmap paused at map " + cm + ", retrying travel to " + effectiveTargetMap + " (" + retryCount + "/2)...");
-                            lastWatchdogTravelMs = System.currentTimeMillis();
-                            travelToMap(effectiveTargetMap);
-                            Thread.sleep(1000);
-                        } else {
-                            System.out.println("[BRIDGE] AutoFarm: Map " + effectiveTargetMap + " unreachable from map " + cm + "; farming at current map " + cm);
-                            if (cm != null && cm.intValue() >= 0) {
-                                autoFarmMap = cm.intValue();
-                                saveAutoFarmState();
+                            boolean started = travelToMap(effectiveTargetMap);
+                            if (started) {
+                                lastWatchdogTravelMs = System.currentTimeMillis();
+                            } else {
+                                lastWatchdogTravelMs = 0L;
                             }
-                            break;
+                            Thread.sleep(started ? 1200 : 2500);
+                        } else {
+                            // Never overwrite the configured farming map with spawn/town/house map on transient lag/failure;
+                            // hand back to the 24/7 watchdog so it keeps retrying Xmap back to effectiveTargetMap.
+                            System.out.println("[BRIDGE] AutoFarm: Could not finish travel to map " + effectiveTargetMap + " from map " + cm + " yet; keeping target map " + autoFarmMap + " for watchdog retry.");
+                            lastWatchdogTravelMs = 0L;
+                            return;
                         }
                     }
                 }
