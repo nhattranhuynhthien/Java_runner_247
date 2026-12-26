@@ -616,6 +616,56 @@ def test_watchdog_unbound_local_st_and_adaptive_sleep(app_env):
     assert sleeps_ok == [15.0, 5.0]
 
 
+def test_game_power_off_stays_off_until_turned_on(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    monkeypatch.setattr(srv, "_user_session_override", threading.Event())
+    client = srv.app.test_client()
+    assert client.post("/api/game_power", json={"on": False}).status_code in (401, 403)
+    client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"})
+
+    class StopLoop(BaseException):
+        pass
+
+    with patch.object(srv, "stop_emulator", return_value=True) as stop, \
+         patch.object(srv, "restart_emulator") as restart, \
+         patch.object(srv, "is_emulator_running", return_value=False), \
+         patch.object(srv, "get_bridge_status", return_value=None):
+        assert client.post("/api/game_power", json={"on": "no"}).status_code == 400
+        assert not srv.is_game_off()
+        assert client.post("/api/game_power", json={"on": False}).status_code == 200
+        assert srv.is_game_off() and stop.call_count == 1
+        assert client.get("/api/status").get_json()["game_off"] is True
+
+        # Neither the watchdog nor the anti-stuck button may start the game again
+        with patch.object(srv, "_is_emulator_process_running", return_value=True), \
+             patch("time.sleep", side_effect=[None] * 6 + [StopLoop()]):
+            with pytest.raises(StopLoop):
+                srv.emulator_ui_watchdog_worker()
+        assert stop.call_count > 1
+        assert client.post("/api/input", json={"action": "anti_stuck"}).status_code == 200
+        restart.assert_not_called()
+
+        assert client.post("/api/game_power", json={"on": True}).status_code == 200
+        assert not srv.is_game_off()
+        restart.assert_called_once()
+
+        # Restarting explicitly also turns the game back on
+        client.post("/api/game_power", json={"on": False})
+        assert client.post("/api/restart", json={}).status_code == 200
+        assert not srv.is_game_off()
+
+
+def test_login_after_power_on_uses_last_account(app_env):
+    srv, _ = app_env
+    states = [None, {"midlet_loaded": True, "servers": []},
+              {"midlet_loaded": True, "servers": [{"num": 1}], "server_num": 3}]
+    with patch("time.sleep"), patch.object(srv, "get_bridge_status", side_effect=states), \
+         patch.object(srv, "login_via_bridge", return_value=True) as login:
+        srv._login_after_power_on_worker()
+    login.assert_called_once_with("", "", 3)
+
+
 def test_bridge_call_exponential_backoff(app_env):
     srv, _ = app_env
     sleeps = []

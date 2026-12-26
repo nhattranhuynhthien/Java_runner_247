@@ -349,6 +349,41 @@ def restart_emulator(clean_cache=False):
                 return True
         raise RuntimeError("Không thể khởi động lại tiến trình giả lập game.")
 
+def _game_off_marker():
+    return os.path.join(os.path.dirname(PROFILES_CONFIG_FILE) or ".", "game_off")
+
+def is_game_off():
+    """Người dùng đã bấm Tắt game. Lưu trên đĩa để khởi động lại máy chủ vẫn giữ trạng thái tắt."""
+    return os.path.exists(_game_off_marker())
+
+def set_game_off(off):
+    if off:
+        _atomic_write_bytes(_game_off_marker(), b"1", prefix="gameoff-")
+    else:
+        try:
+            os.unlink(_game_off_marker())
+        except FileNotFoundError:
+            pass
+
+def stop_emulator():
+    """Tắt hẳn tiến trình game. Trả về True nếu không còn tiến trình nào chạy."""
+    with restart_lock:
+        _input_bridge_client.close()
+        _stream_bridge_client.close()
+        if os.name == "posix":
+            for cmd in (
+                ["supervisorctl", "-c", "/etc/supervisor/conf.d/supervisord.conf", "stop", "emulator"],
+                ["supervisorctl", "stop", "emulator"],
+            ):
+                safe_run(cmd, timeout=15)
+                if not _is_emulator_process_running():
+                    break
+            else:
+                safe_run(["pkill", "-f", "microemulator.jar"], timeout=3)
+                time.sleep(1.0)
+        invalidate_screenshot_cache()
+        return not _is_emulator_process_running()
+
 def run_input_command(cmd, timeout=3):
     """Run a dashboard input command and fail visibly if X11 rejects it."""
     result = safe_run(cmd, timeout=timeout)
@@ -1133,6 +1168,7 @@ def server_status():
         "uptime": uptime_human,
         "uptime_sec": uptime_sec,
         "emulator_running": emu_running,
+        "game_off": is_game_off(),
         "server_socket_online": _get_cached_nro_socket_status(),
         "ram": get_ram_info(),
         "rom": rom_info,
@@ -1675,6 +1711,8 @@ def handle_input():
 
         elif action == "anti_stuck":
             dispatch_release_all()
+            if is_game_off():
+                return jsonify({"status": "ok", "message": "Game đang tắt. Bấm Mở game để chơi tiếp."})
             # 0. Nếu tiến trình game chưa bật, tự động khởi động lại ngay
             if not is_emulator_running():
                 try:
@@ -2729,6 +2767,14 @@ def emulator_ui_watchdog_worker():
         st = None
         try:
             now = time.time()
+            if is_game_off():
+                # Không tự bật lại khi người dùng đã tắt game; tắt nốt nếu máy chủ vừa khởi động lại
+                down_streak = launcher_stuck_streak = white_screen_streak = bridge_dead_streak = 0
+                if _is_emulator_process_running():
+                    print("[WATCHDOG] Người dùng đã tắt game, dừng tiến trình giả lập.")
+                    stop_emulator()
+                time.sleep(4.0)
+                continue
             if not is_emulator_running():
                 down_streak += 1
                 launcher_stuck_streak = 0
@@ -3378,6 +3424,7 @@ def handle_select_server():
             })
 
         # 3. Fallback: Khởi động lại game nếu JVM Bridge chưa sẵn sàng
+        set_game_off(False)
         restart_emulator()
         _spawn_auto_enter_worker()
 
@@ -3426,6 +3473,7 @@ def handle_quick_login():
             })
 
         # 3. Fallback: Khởi động lại game để áp dụng tài khoản & máy chủ mới
+        set_game_off(False)
         restart_emulator()
 
         if auto_enter:
@@ -4021,9 +4069,49 @@ def restart_game():
     try:
         data = get_json_dict()
         clean_cache = bool(data.get("clean_cache", False))
+        set_game_off(False)
         restart_emulator(clean_cache=clean_cache)
         msg = "Đã dọn cache và khởi động lại game thành công!" if clean_cache else "Đã khởi động lại game thành công!"
         return jsonify({"status": "ok", "message": msg})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+def _login_after_power_on_worker():
+    """Sau khi mở game: chờ game sẵn sàng rồi vào lại tài khoản đăng nhập gần nhất."""
+    deadline = time.time() + 180
+    while time.time() < deadline and not is_game_off():
+        time.sleep(3.0)
+        st = get_bridge_status()
+        if not st or not st.get("midlet_loaded") or st.get("download_in_progress"):
+            continue
+        if st.get("in_game") or st.get("manual_account_switch"):
+            return
+        if st.get("servers") and login_via_bridge("", "", st.get("server_num") or 0):
+            return
+
+@app.route('/api/game_power', methods=['POST'])
+def handle_game_power():
+    """Tắt hẳn game (nhân vật thoát ra) hoặc mở lại. Cài đặt treo được giữ nguyên."""
+    if not check_pin(request):
+        return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
+    turn_on = get_json_dict().get("on")
+    if not isinstance(turn_on, bool):
+        return jsonify({"error": "Thiếu lựa chọn tắt hay mở game."}), 400
+    try:
+        if not turn_on:
+            set_game_off(True)
+            if not stop_emulator():
+                return jsonify({"error": "Game chưa tắt hẳn, hệ thống sẽ tự thử lại sau vài giây."}), 500
+            return jsonify({"status": "ok", "message": "Đã tắt game. Nhân vật đã thoát."})
+
+        if not is_game_off() and is_emulator_running():
+            return jsonify({"status": "ok", "message": "Game đang mở rồi."})
+        set_game_off(False)
+        restart_emulator()
+        if read_rms_saved_info()["has_saved"]:
+            _user_session_override.set()
+            threading.Thread(target=_login_after_power_on_worker, daemon=True).start()
+        return jsonify({"status": "ok", "message": "Đang mở game và vào lại tài khoản gần nhất..."})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -4161,6 +4249,7 @@ def upload_rom():
                 pass
 
     try:
+        set_game_off(False)
         restart_emulator()
     except (subprocess.SubprocessError, RuntimeError, OSError):
         return jsonify({"error": "Đã lưu JAR nhưng không thể khởi động lại emulator."}), 500

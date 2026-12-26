@@ -195,6 +195,7 @@
                                 <button type="button" id="btn-resume-farm" class="btn" title="Treo lại đúng bản đồ, khu và chế độ của lần treo gần nhất" disabled>Vào treo lại</button>
                             </div>
                             <div id="resume-farm-info" class="status-line hidden"></div>
+                            <button type="button" id="btn-game-power" class="btn btn-bad" title="Tắt hẳn game, nhân vật thoát ra. Cài đặt treo vẫn được giữ.">Tắt game</button>
                         </section>
 
                         <section class="sec">
@@ -1902,11 +1903,11 @@
                 if (!game || !game.bridge_online) {
                     if (dot) dot.className = 'dot';
                     if (badgeWd) {
-                        badgeWd.textContent = 'Mất kết nối game';
+                        badgeWd.textContent = state.gameOff ? 'Đã tắt' : 'Mất kết nối game';
                         badgeWd.className = 'tag';
                     }
                     if (elName) {
-                        elName.textContent = 'Chưa kết nối game';
+                        elName.textContent = state.gameOff ? 'Đã tắt game' : 'Chưa kết nối game';
                         elName.className = 'hero-name t-mute';
                     }
                     resetCharStats('Chưa kết nối được với game.', 'Chưa kết nối được với game.');
@@ -2244,7 +2245,20 @@
                             txtRam.textContent = `RAM: ${data.ram.used_mb}/${data.ram.total_mb}MB (${data.ram.percent}%)`;
                         }
                         const badgeRunning = document.getElementById('badge-running');
-                        if (data.emulator_running) {
+                        state.gameOff = Boolean(data.game_off);
+                        const powerBtn = document.getElementById('btn-game-power');
+                        if (powerBtn && !powerBtn.disabled) {
+                            powerBtn.textContent = state.gameOff ? 'Mở game' : 'Tắt game';
+                            powerBtn.classList.toggle('btn-bad', !state.gameOff);
+                        }
+                        if (state.gameOff) {
+                            if (txtStatus) txtStatus.textContent = "Đã tắt game";
+                            if (badgeRunning) badgeRunning.className = 'server-state t-warn';
+                            if (screenOverlay && overlayText) {
+                                screenOverlay.classList.remove('is-off');
+                                overlayText.textContent = "Đã tắt game";
+                            }
+                        } else if (data.emulator_running) {
                             if (txtStatus) txtStatus.textContent = "Đang chạy";
                             if (badgeRunning) {
                                 badgeRunning.className = 'server-state t-ok';
@@ -2961,6 +2975,38 @@
                 } else {
                     showToast(res.error || "Không thể gán chiêu", "rose");
                 }
+            }
+
+            const btnGamePower = document.getElementById('btn-game-power');
+            if (btnGamePower) {
+                btnGamePower.addEventListener('click', async () => {
+                    const turnOn = Boolean(state.gameOff);
+                    if (!turnOn && !confirm("Tắt hẳn game? Nhân vật sẽ thoát và ngừng treo cho tới khi bạn bấm Mở game.")) return;
+                    releaseAllHeldControls();
+                    btnGamePower.disabled = true;
+                    btnGamePower.textContent = turnOn ? 'Đang mở game...' : 'Đang tắt game...';
+                    try {
+                        const res = await apiFetch('/api/game_power', {
+                            method: 'POST',
+                            body: { on: turnOn },
+                            timeoutMs: 45000
+                        });
+                        if (res.redirected) return;
+                        if (!res.ok || !res.data || res.data.status !== 'ok') {
+                            showToast(res.error || (turnOn ? 'Không mở được game.' : 'Không tắt được game.'), 'rose');
+                        } else {
+                            showToast(res.data.message, 'emerald');
+                            if (turnOn && screenOverlay && overlayText) {
+                                screenOverlay.classList.remove('is-off');
+                                overlayText.textContent = "Đang mở game...";
+                            }
+                        }
+                    } finally {
+                        btnGamePower.disabled = false;
+                        btnGamePower.textContent = turnOn ? 'Mở game' : 'Tắt game';
+                        fetchStatus();
+                    }
+                });
             }
 
             // Restart Button
