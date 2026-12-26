@@ -190,7 +190,11 @@
                                 <button id="btn-auto-tdlt" class="btn" title="Chỉ bật Tự động luyện tập"><span id="txt-auto-tdlt">Chỉ TDLT</span></button>
                                 <button id="btn-auto-ts" class="btn" title="Chỉ bật Tàn Sát, đánh thường không dùng kỹ năng"><span id="txt-auto-ts">Chỉ Tàn Sát</span></button>
                             </div>
-                            <button id="btn-stop-all-auto" class="btn btn-bad" title="Dừng mọi chế độ tự động và bật lại hình ảnh bình thường">Dừng treo, bật lại đồ họa</button>
+                            <div class="pair">
+                                <button type="button" id="btn-stop-all-auto" class="btn btn-bad" title="Dừng mọi chế độ tự động và bật lại hình ảnh bình thường. Nhân vật vẫn ở trong game.">Dừng treo</button>
+                                <button type="button" id="btn-resume-farm" class="btn" title="Treo lại đúng bản đồ, khu và chế độ của lần treo gần nhất" disabled>Vào treo lại</button>
+                            </div>
+                            <div id="resume-farm-info" class="status-line hidden"></div>
                         </section>
 
                         <section class="sec">
@@ -1856,6 +1860,19 @@
                 const autoTsTxt = document.getElementById('txt-auto-ts');
                 const flagCmds = ['locdo', 'anhat', 'gb', 'kvt', 'nb', 'cflag', 'xdh', 'annguoi', 'alogin'];
 
+                const resumeBtn = document.getElementById('btn-resume-farm');
+                const resumeInfo = document.getElementById('resume-farm-info');
+                const canResume = Boolean(game && game.bridge_online && !game.autofarm_active && Number(game.autofarm_map ?? -1) >= 0);
+                if (resumeBtn && !resumeBtn.dataset.busy) resumeBtn.disabled = !canResume;
+                if (resumeInfo) {
+                    resumeInfo.classList.toggle('hidden', !canResume);
+                    if (canResume) {
+                        const modeName = { tdlt: 'Chỉ TDLT', ts: 'Chỉ Tàn Sát' }[game.autofarm_mode] || 'TDLT + Tàn Sát';
+                        const zoneName = Number(game.autofarm_zone ?? -1) >= 0 ? `khu ${game.autofarm_zone}` : 'khu bất kỳ';
+                        resumeInfo.textContent = `Đã dừng. Lần treo gần nhất: map ${game.autofarm_map}, ${zoneName}, ${modeName}.`;
+                    }
+                }
+
                 function resetCharStats(skhPlaceholder, skillPlaceholder) {
                     if (elLoc) elLoc.textContent = '--';
                     if (elPower) elPower.textContent = '--';
@@ -2880,6 +2897,34 @@
                 });
             }
 
+            const btnResumeFarm = document.getElementById('btn-resume-farm');
+            if (btnResumeFarm) {
+                btnResumeFarm.addEventListener('click', async () => {
+                    btnResumeFarm.dataset.busy = '1';
+                    btnResumeFarm.disabled = true;
+                    let started = false;
+                    try {
+                        const res = await apiFetch('/api/auto_farm', {
+                            method: 'POST',
+                            body: { resume: true },
+                            timeoutMs: 20000
+                        });
+                        if (res.redirected) return;
+                        if (!res.ok || !res.data || res.data.status !== 'ok') {
+                            showToast(res.error || "Không vào treo lại được", "rose");
+                        } else {
+                            started = true;
+                            showToast(res.data.message || "Đã vào treo lại!", "emerald");
+                        }
+                        requestActionScreenshot(500);
+                        setTimeout(fetchStatus, 900);
+                    } finally {
+                        delete btnResumeFarm.dataset.busy;
+                        btnResumeFarm.disabled = started;
+                    }
+                });
+            }
+
             // Anti-Stuck Button
             async function triggerAntiStuck() {
                 showToast("Đang gửi lệnh chống kẹt & đóng hộp thoại...", "indigo");
@@ -3692,8 +3737,11 @@
             function applyProfileToForm(prof) {
                 if (!prof) return;
                 if (loginUser) loginUser.value = prof.username || '';
-                // Always overwrite password (including clearing when profile has empty password)
-                if (loginPass) loginPass.value = prof.password || '';
+                // Mật khẩu đã lưu nằm trên máy chủ, không gửi về trình duyệt; để trống là dùng mật khẩu đó
+                if (loginPass) {
+                    loginPass.value = '';
+                    loginPass.placeholder = prof.has_password ? 'Đã lưu, để trống để dùng' : 'Chưa lưu mật khẩu';
+                }
                 if (loginServer && prof.server !== undefined && prof.server !== null) {
                     loginServer.value = String(prof.server);
                     try { localStorage.setItem('nro_saved_server', String(prof.server)); } catch (e) {}
@@ -3726,6 +3774,10 @@
                     applyProfileToForm(prof);
                     showToast(`Đã điền thông tin Acc: ${prof.label || prof.username}`, 'indigo');
                 });
+            }
+
+            if (loginUser && loginPass) {
+                loginUser.addEventListener('input', () => { loginPass.placeholder = ''; });
             }
 
             if (btnSaveProfile) {

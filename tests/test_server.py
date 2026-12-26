@@ -401,6 +401,38 @@ def test_auto_farm_xmap_stop_farm_quick_cmd(app_env, monkeypatch):
         assert r_qc.status_code == 200
 
 
+def test_auto_farm_resume_uses_last_farm_target(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    client = srv.app.test_client()
+    client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"})
+
+    stopped = {"bridge_online": True, "autofarm_active": False,
+               "autofarm_map": 15, "autofarm_zone": 5, "autofarm_mode": "ts"}
+
+    def resume(status):
+        with patch.object(srv, "get_bridge_status", return_value=status), \
+             patch.object(srv, "configure_punch_via_bridge", return_value={"skill": 1}), \
+             patch.object(srv, "bridge_call", return_value={"status": "ok"}) as call:
+            return client.post("/api/auto_farm", json={"resume": True}), call
+
+    res, call = resume(stopped)
+    assert res.status_code == 200
+    assert call.call_args[0][0].endswith("/auto_farm?map=15&zone=5&mode=ts")
+
+    # No fixed zone: keep whichever zone the character is in
+    _, call = resume({**stopped, "autofarm_zone": -1})
+    assert call.call_args[0][0].endswith("/auto_farm?map=15&zone=&mode=ts")
+
+    # Already farming, never farmed, game offline: nothing is sent to the game
+    for status, code in (({**stopped, "autofarm_active": True}, 200),
+                         ({**stopped, "autofarm_map": -1}, 409),
+                         (None, 503)):
+        res, call = resume(status)
+        assert res.status_code == code
+        call.assert_not_called()
+
+
 def test_quick_login_and_select_server(app_env, monkeypatch):
     srv, _ = app_env
     monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
@@ -434,6 +466,65 @@ def test_non_ascii_password_and_csrf_do_not_crash(app_env, monkeypatch):
     monkeypatch.setenv("ADMIN_PASSWORD", "MậtKhẩuRấtDài123!")
     assert client.post("/api/auth/login", json={"username": "admin", "password": "MậtKhẩuRấtDài123!"}).status_code == 200
     assert client.post("/api/auth/logout", headers={"X-CSRF-Token": "\xe9" * 64}).status_code == 403
+
+
+def test_quick_login_without_password_never_reuses_another_account(app_env, monkeypatch):
+    srv, _ = app_env
+    monkeypatch.setenv("ADMIN_PASSWORD", "MySuperSecretPass123!")
+    client = srv.app.test_client()
+    client.post("/api/auth/login", json={"username": "admin", "password": "MySuperSecretPass123!"})
+    srv.write_rms_account("acc_a", "pw_a", 7)
+    srv.save_account_profiles([
+        {"id": "1", "username": "acc_b", "password": "pw_b2", "server": 2},
+        {"id": "2", "username": "acc_b", "password": "pw_b5", "server": 5},
+        {"id": "3", "username": "acc_c", "password": "", "server": 7},
+    ])
+
+    with patch.object(srv, "login_via_bridge", return_value=True) as login:
+        # No password anywhere: refuse and leave the remembered account alone
+        for user in ("acc_c", "acc_unknown"):
+            assert client.post("/api/quick_login", json={"username": user, "server": 7}).status_code == 400
+        login.assert_not_called()
+        assert srv.read_rms_saved_info()["username"] == "acc_a"
+
+        # Same account the game remembers: allowed without a password
+        assert client.post("/api/quick_login", json={"username": "ACC_A", "server": 7}).status_code == 200
+        login.assert_called_with("ACC_A", "", 7)
+
+        # Saved profile: the password is filled in on the server, matching the game server
+        assert client.post("/api/quick_login", json={"username": "acc_b", "server": 5}).status_code == 200
+        login.assert_called_with("acc_b", "pw_b5", 5)
+
+
+@pytest.mark.parametrize("saved, expect_farm_call", [(True, False), (False, True)])
+def test_boot_farm_env_does_not_override_saved_choice(app_env, monkeypatch, saved, expect_farm_call):
+    srv, _ = app_env
+
+    class StopLoop(BaseException):
+        pass
+
+    for key, val in {"NRO_USER": "acc_a", "NRO_PASS": "pw_a", "NRO_FARM_MAP": "11"}.items():
+        monkeypatch.setenv(key, val)
+    monkeypatch.delenv("NRO_AUTO_FARM", raising=False)
+    status = {"bridge_online": True, "midlet_loaded": True, "in_game": True,
+              "autofarm_active": False, "autofarm_map": 15, "autofarm_zone": 5, "autofarm_saved": saved}
+    farm_calls, ticks = [], []
+
+    def fake_sleep(_sec):
+        ticks.append(1)
+        if len(ticks) > 4:
+            raise StopLoop()
+
+    def fake_bridge(url, *_a, **_k):
+        if "/auto_farm" in url:
+            farm_calls.append(url)
+            return {"status": "ok"}
+        return dict(status)
+
+    with patch("time.sleep", side_effect=fake_sleep), patch.object(srv, "bridge_call", side_effect=fake_bridge):
+        with pytest.raises(StopLoop):
+            srv.boot_autologin_worker()
+    assert len(farm_calls) == (1 if expect_farm_call else 0)
 
 
 def _run_boot_autologin(srv, monkeypatch, statuses):
@@ -589,8 +680,18 @@ def test_profiles_encryption_tamper_detection_and_legacy_migration(app_env, monk
     # Verify round-trip decryption
     r_get = client.get("/api/profiles").get_json()["profiles"]
     by_user = {p["username"]: p for p in r_get}
-    assert by_user["goku@gmail.com"]["password"] == "PlaintextGamePass777!"
-    assert by_user["gohan"]["password"] == "LegacyPlainPass"
+    assert srv._saved_profile_password("goku@gmail.com", 3) == "PlaintextGamePass777!"
+    assert srv._saved_profile_password("gohan", 2) == "LegacyPlainPass"
+
+    # Passwords never reach the browser, on any method
+    assert all("password" not in p and p["has_password"] for p in by_user.values())
+    r_del = client.delete("/api/profiles", json={"id": "missing"})
+    for body in (r_add.get_data(as_text=True), r_del.get_data(as_text=True)):
+        assert "PlaintextGamePass777!" not in body and "LegacyPlainPass" not in body
+
+    # Re-saving with a blank password keeps the stored one
+    client.post("/api/profiles", json={"username": "goku@gmail.com", "password": "", "server": 3})
+    assert srv._saved_profile_password("GOKU@gmail.com", 3) == "PlaintextGamePass777!"
 
     # Tamper detection: corrupting ciphertext returns "" instead of garbage
     disk_json = json.loads(raw_disk)

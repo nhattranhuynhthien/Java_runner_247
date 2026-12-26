@@ -2393,6 +2393,26 @@ def handle_auto_farm():
     if mode not in ("all", "tdlt", "ts"):
         return jsonify({"error": "Chế độ auto không hợp lệ (chỉ hỗ trợ all, tdlt, ts)."}), 400
 
+    if data.get("resume") is True:
+        # Vào treo lại: dùng map/khu/chế độ của lần treo gần nhất mà bridge vẫn giữ sau khi dừng
+        st = get_bridge_status()
+        if not st or not st.get("bridge_online"):
+            return jsonify({"error": "Chưa kết nối được với game. Vui lòng thử lại sau vài giây."}), 503
+        if st.get("autofarm_active"):
+            return jsonify({"status": "ok", "message": "Nhân vật đang treo rồi."})
+        try:
+            last_map = int(st.get("autofarm_map", -1))
+            last_zone = int(st.get("autofarm_zone", -1))
+        except (ValueError, TypeError):
+            last_map = last_zone = -1
+        if last_map < 0:
+            return jsonify({"error": "Chưa có lần treo nào để vào lại. Hãy chọn một chế độ treo trước."}), 409
+        map_val = str(last_map)
+        zone_val = str(last_zone) if last_zone >= 0 else ""
+        mode = str(st.get("autofarm_mode") or "all").lower()
+        if mode not in ("all", "tdlt", "ts"):
+            mode = "all"
+
     punch_skill = {}
     pre_connect_failed = False
     try:
@@ -2898,7 +2918,11 @@ def boot_autologin_worker():
         if st.get("in_game"):
             dc_since = 0.0
             entered_once = True
-            if want_farm and not farm_armed:
+            if want_farm and not farm_armed and st.get("autofarm_saved"):
+                # Người dùng đã chọn map hoặc đã bấm dừng: cài đặt đã lưu được ưu tiên hơn biến môi trường
+                farm_armed = True
+                print("[BOOT_AUTOLOGIN] In-game confirmed; keeping the saved AutoFarm choice.")
+            elif want_farm and not farm_armed:
                 cur_af_active = bool(st.get("autofarm_active"))
                 cur_af_map = st.get("autofarm_map")
                 cur_af_zone = st.get("autofarm_zone")
@@ -3380,6 +3404,13 @@ def handle_quick_login():
 
     if not username:
         return jsonify({"error": "Vui lòng nhập tài khoản (hoặc SĐT/Email)"}), 400
+
+    if not password:
+        password = _saved_profile_password(username, server_num)
+        # Không có mật khẩu thì chỉ đăng nhập lại được đúng tài khoản game đang nhớ,
+        # nếu không game sẽ dùng nhầm mật khẩu của tài khoản trước
+        if not password and read_rms_saved_info()["username"].strip().lower() != username.lower():
+            return jsonify({"error": "Tài khoản này chưa lưu mật khẩu. Vui lòng nhập mật khẩu."}), 400
 
     try:
         # 1. Ghi trực tiếp thông tin vào RMS trên đĩa để lưu bền vững
@@ -3881,13 +3912,29 @@ def save_account_profiles(profiles):
         print(f"[PROFILES] Lỗi lưu danh sách tài khoản: {e}")
         return False
 
+def _public_profiles(profiles):
+    """Danh sách tài khoản gửi về trình duyệt: không kèm mật khẩu, chỉ báo đã lưu hay chưa."""
+    return [
+        {**{k: v for k, v in p.items() if k != "password"}, "has_password": bool(p.get("password"))}
+        for p in profiles
+    ]
+
+def _saved_profile_password(username, server_num=0):
+    """Mật khẩu đã lưu của tài khoản, ưu tiên bản lưu đúng máy chủ."""
+    matches = [
+        p for p in load_account_profiles()
+        if p.get("password") and str(p.get("username", "")).strip().lower() == username.lower()
+    ]
+    matches.sort(key=lambda p: str(p.get("server")) != str(server_num))
+    return str(matches[0]["password"]).strip() if matches else ""
+
 @app.route('/api/profiles', methods=['GET', 'POST', 'DELETE'])
 def handle_profiles():
     if not check_pin(request):
         return jsonify({"error": "Unauthorized. Invalid PIN."}), 403
 
     if request.method == 'GET':
-        return jsonify({"status": "ok", "profiles": load_account_profiles()})
+        return jsonify({"status": "ok", "profiles": _public_profiles(load_account_profiles())})
 
     data = get_json_dict()
 
@@ -3900,7 +3947,7 @@ def handle_profiles():
             new_profiles = [p for p in profiles if str(p.get("id")) != prof_id]
             if not save_account_profiles(new_profiles):
                 return jsonify({"error": "Không thể lưu danh sách tài khoản sau khi xóa"}), 500
-        return jsonify({"status": "ok", "message": "Đã xóa tài khoản khỏi danh sách lưu!", "profiles": new_profiles})
+        return jsonify({"status": "ok", "message": "Đã xóa tài khoản khỏi danh sách lưu!", "profiles": _public_profiles(new_profiles)})
 
     # POST: Thêm mới hoặc cập nhật tài khoản
     username = str(data.get("username", "")).strip()
@@ -3962,7 +4009,7 @@ def handle_profiles():
         return jsonify({
             "status": "ok",
             "message": f"Đã lưu cấu hình tài khoản [{label}]!",
-            "profiles": profiles
+            "profiles": _public_profiles(profiles)
         })
     return jsonify({"error": "Không thể lưu danh sách tài khoản"}), 500
 

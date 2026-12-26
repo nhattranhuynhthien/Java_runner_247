@@ -152,6 +152,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     // Keep track of background farm task & persistent 24/7 state
     private static volatile Thread farmThread = null;
     private static volatile boolean autoFarmActive = false;
+    // True once a farm target or an explicit stop is known (state file or user action); env vars must not override it
+    private static volatile boolean farmChoiceSaved = false;
     private static volatile int autoFarmMap = -1;
     private static volatile int autoFarmZone = -1;
     private static volatile String autoFarmMode = "all";
@@ -169,7 +171,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
     private static volatile Thread buyTdltThread = null;
     private static volatile boolean autoClaimFreeCharm = true;
     private static volatile String freeCharmKeywords = "";
-    private static volatile String freeCharmLastDay = "";
+    private static volatile String freeCharmDone = ""; // "yyyy-MM-dd,<character key>,..." for the current day only
     private static volatile boolean claimingFreeCharm = false;
     private static volatile long claimingFreeCharmSinceMs = 0L;
     private static volatile long lastFreeCharmFailMs = 0L;
@@ -453,7 +455,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                           ",\"tdlt_buy_qty\":" + tdltBuyQty +
                           ",\"auto_claim_free_charm\":" + autoClaimFreeCharm +
                           ",\"free_charm_keywords\":\"" + escapeJson(freeCharmKeywords != null ? freeCharmKeywords : "") + "\"" +
-                          ",\"free_charm_last_day\":\"" + escapeJson(freeCharmLastDay != null ? freeCharmLastDay : "") + "\"" +
+                          ",\"free_charm_done\":\"" + escapeJson(freeCharmDone) + "\"" +
                           ",\"server\":" + lastLoginServer +
                           ",\"updated_at\":" + System.currentTimeMillis() + "}";
             byte[] payload = json.getBytes("UTF-8");
@@ -505,6 +507,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 } else if (s.contains("\"auto_clean\":true") || s.contains("\"auto_clean\": true")) {
                     autoCleanBag = true;
                 }
+                farmChoiceSaved = autoFarmActive || autoFarmMap >= 0;
                 int savedSv = extractIntJson(s, "server", 0);
                 if (savedSv > 0) {
                     lastLoginServer = savedSv;
@@ -531,9 +534,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                 if (s.contains("\"free_charm_keywords\"")) {
                     freeCharmKeywords = sanitizeFreeCharmKeywords(extractStrJson(s, "free_charm_keywords", ""));
                 }
-                if (s.contains("\"free_charm_last_day\"")) {
-                    freeCharmLastDay = extractStrJson(s, "free_charm_last_day", "");
-                }
+                freeCharmDone = extractStrJson(s, "free_charm_done", "");
             }
 
             // Seed optional daily free charm env vars when missing from state file
@@ -3213,6 +3214,10 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
             if (!cleanUser.isEmpty() && !cleanPass.isEmpty()) {
                 lastLoginUser = cleanUser;
                 lastLoginPass = cleanPass;
+            } else if (!cleanUser.isEmpty() && !cleanUser.equalsIgnoreCase(lastLoginUser)) {
+                // Another account without a password: never reconnect with the previous account's credentials
+                lastLoginUser = "";
+                lastLoginPass = "";
             }
             if (serverNum > 0 && lastLoginServer != serverNum) {
                 lastLoginServer = serverNum;
@@ -5594,9 +5599,42 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         return cleaned;
     }
 
+    // Identifies the character in game (server + name) so each account claims its own daily charm.
+    private static String getFreeCharmKey() {
+        try {
+            Object myChar = getMyChar();
+            Field fName = (myChar != null) ? getTypedField(myChar.getClass(), "gu", String.class) : null;
+            Object name = (fName != null) ? fName.get(myChar) : null;
+            if (name == null || String.valueOf(name).trim().isEmpty()) return "";
+            Class<?> clsAk = getGameClass("nro.ak");
+            Field fSv = (clsAk != null) ? getTypedField(clsAk, "dn", int.class) : null;
+            int sv = (fSv != null) ? fSv.getInt(null) : -1;
+            return freeCharmKeyFor(sv, String.valueOf(name));
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static String freeCharmKeyFor(int serverIdx, String charName) {
+        return serverIdx + ":" + Integer.toHexString(charName.trim().toLowerCase(Locale.ROOT).hashCode());
+    }
+
+    static boolean isFreeCharmDone(String done, String day, String key) {
+        return done != null && !key.isEmpty() && done.startsWith(day + ",") && (done + ",").contains("," + key + ",");
+    }
+
+    static String addFreeCharmDone(String done, String day, String key) {
+        if (key.isEmpty() || isFreeCharmDone(done, day, key)) return done;
+        return ((done != null && done.startsWith(day + ",")) ? done : day) + "," + key;
+    }
+
+    private static synchronized void markFreeCharmClaimed(String day, String key) {
+        freeCharmDone = addFreeCharmDone(freeCharmDone, day, key);
+        saveAutoFarmState();
+    }
+
     private static boolean isFreeCharmTodayClaimed() {
-        String today = getTodayVnDate();
-        return today.equals(freeCharmLastDay);
+        return isFreeCharmDone(freeCharmDone, getTodayVnDate(), getFreeCharmKey());
     }
 
     private static String readActiveDialogTextSafe() {
@@ -5808,7 +5846,8 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         } catch (Throwable ignored) {}
 
         final String today = getTodayVnDate();
-        if (!manual && today.equals(freeCharmLastDay)) {
+        final String charmKey = getFreeCharmKey();
+        if (!manual && (charmKey.isEmpty() || isFreeCharmDone(freeCharmDone, today, charmKey))) {
             return false;
         }
         long now = System.currentTimeMillis();
@@ -5981,8 +6020,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
 
                     if (!menuOpened) {
                         if (isAlreadyClaimedText(dlgText)) {
-                            freeCharmLastDay = today;
-                            saveAutoFarmState();
+                            markFreeCharmClaimed(today, charmKey);
                             lastFreeCharmFailMs = 0L;
                             lastFreeCharmStatus = "Hôm nay đã nhận bùa miễn phí (" + today + ").";
                             return;
@@ -6083,14 +6121,12 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         (bagQtyBefore >= 0 && bagQtyAfter > bagQtyBefore) ||
                         (goldBefore >= 0 && goldAfter > goldBefore);
                     if (isAlreadyClaimedText(dlgText)) {
-                        freeCharmLastDay = today;
-                        saveAutoFarmState();
+                        markFreeCharmClaimed(today, charmKey);
                         lastFreeCharmFailMs = 0L;
                         lastFreeCharmStatus = "Hôm nay đã nhận bùa miễn phí trước đó (" + today + ").";
                         System.out.println("[FREE_CHARM] " + lastFreeCharmStatus + " [dlg=" + dlgText + "]");
                     } else if (rewardSignal || (explicitFreeAction && dlgText.isEmpty())) {
-                        freeCharmLastDay = today;
-                        saveAutoFarmState();
+                        markFreeCharmClaimed(today, charmKey);
                         lastFreeCharmFailMs = 0L;
                         lastFreeCharmStatus = (rewardSignal ? "Đã nhận bùa miễn phí tại Map " : "Đã bấm nhận bùa miễn phí (chờ hiệu lực buff) tại Map ") +
                             targetMap + " (" + today + ")" + (dlgText.isEmpty() ? "." : ": " + dlgText);
@@ -6804,6 +6840,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
         status.put("autofarm_map", autoFarmMap);
         status.put("autofarm_zone", autoFarmZone);
         status.put("autofarm_mode", autoFarmMode);
+        status.put("autofarm_saved", farmChoiceSaved);
         long dcSince = disconnectedSinceMs;
         status.put("reconnecting", (autoFarmActive || everInGame) && !manualAccountSwitch && dcSince > 0L);
         status.put("reconnect_attempts", reconnectAttempts);
@@ -7120,7 +7157,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     status.put("auto_claim_free_charm", autoClaimFreeCharm);
                     status.put("claiming_free_charm", claimingFreeCharm);
                     status.put("free_charm_keywords", freeCharmKeywords != null ? freeCharmKeywords : "");
-                    status.put("free_charm_last_day", freeCharmLastDay != null ? freeCharmLastDay : "");
+                    status.put("free_charm_last_day", isFreeCharmTodayClaimed() ? getTodayVnDate() : "");
                     status.put("free_charm_claimed_today", isFreeCharmTodayClaimed());
                     status.put("last_free_charm_status", lastFreeCharmStatus != null ? lastFreeCharmStatus : "");
                     status.put("auto_clean_bag", autoCleanBag);
@@ -7870,7 +7907,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         saveAutoFarmState();
                         jsonResp = "{\"status\": \"ok\", \"auto_claim_free_charm\": " + autoClaimFreeCharm +
                                    ", \"free_charm_keywords\": \"" + escapeJson(freeCharmKeywords) +
-                                   "\", \"free_charm_last_day\": \"" + escapeJson(freeCharmLastDay) +
+                                   "\", \"free_charm_last_day\": \"" + (isFreeCharmTodayClaimed() ? getTodayVnDate() : "") +
                                    "\", \"free_charm_claimed_today\": " + isFreeCharmTodayClaimed() + "}";
                     } else if (path.equals("/api/game/claim_free_charm")) {
                         String kwOverride = params.get("keywords");
@@ -7948,6 +7985,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                         boolean needMapTravel;
                         synchronized (farmLock) {
                             autoFarmActive = true;
+                            farmChoiceSaved = true;
                             autoFarmMap = parsedMap;
                             autoFarmZone = parsedZone;
                             autoFarmMode = mode;
@@ -8018,6 +8056,7 @@ public class GameBridgeAgent implements Runnable, ThreadFactory {
                     } else if (path.equals("/api/game/stop_farm")) {
                         synchronized (farmLock) {
                             autoFarmActive = false;
+                            farmChoiceSaved = true;
                             saveAutoFarmState();
                             if (farmThread != null && farmThread.isAlive()) {
                                 farmThread.interrupt();

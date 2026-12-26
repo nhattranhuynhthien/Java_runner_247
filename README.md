@@ -54,7 +54,7 @@ docker run -d --name nro -p 8080:8080 \
 | `NRO_AUTO_CLAIM_FREE_CHARM`, `NRO_FREE_CHARM_KEYWORDS` | Tự nhận bùa miễn phí hằng ngày (`1`/`0`) và từ khóa menu. |
 | `NRO_TRASH_DROP` | Danh sách ID vật phẩm tự vứt, ví dụ `225,20`. |
 
-Nhìn chung, cài đặt đã lưu trong `/data` được ưu tiên hơn các biến farm, TDLT và bùa.
+Cài đặt đã lưu trong `/data` được ưu tiên hơn các biến farm, TDLT và bùa: nếu bạn đã đổi map hoặc bấm dừng treo trên web, khởi động lại vẫn giữ nguyên lựa chọn đó. Bùa miễn phí được ghi nhận riêng cho từng nhân vật.
 
 ## Build lại GameBridgeAgent
 
